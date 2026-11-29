@@ -16,7 +16,7 @@ Exported resources are written as individual YAML files under `export/resources/
 
 ### Progress and Reporting
 
-When running `crane export`, the command displays a progress banner and tracks execution through five aggregate phases: Discovery, Listing, Related Resources, CRD Collection, and Writing. Upon completion, a `Summary` section reports the final resource locations, the number of any issues encountered, and the total duration.
+When running `crane export`, the command displays a progress banner and tracks execution through five aggregate phases: Discovery, Listing namespace resources, Related cluster-scoped RBAC/SCC, Related CRDs, and Writing YAML. Upon completion, a `Summary` section reports the final resource locations, the number of any issues encountered, and the total duration.
 
 Detailed per-resource diagnostics are suppressed by default but are available by passing the `--debug` flag.
 
