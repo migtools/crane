@@ -127,18 +127,18 @@ Example output (abbreviated):
 
 ```text
 crane export
-namespace: my-app
+namespace: demo-app
 export-dir: export
 
 [1/5] Discovery ... ok (preferred API lists refreshed)
 [2/5] Listing namespace resources ... <N> API types with ≥1 object
-[3/5] Related cluster-scoped RBAC/SCC ... <N> related object(s) found
-[4/5] Related CRDs ... <N> fetched, 0 skipped
+[3/5] Related cluster-scoped RBAC/SCC ... 0 resources
+[4/5] Related CRDs ... <N> fetched, <N> skipped
 [5/5] Writing YAML ... <N> files written
 
 Summary
 -------
-resources: export/resources/my-app
+resources: export/resources/demo-app
 duration: <duration>
 Done.
 ```
