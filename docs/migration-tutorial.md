@@ -126,24 +126,31 @@ crane export \
 Example output (abbreviated):
 
 ```text
-INFO[0000] adding resource: secrets to the list of GVRs to be extracted
-INFO[0000] adding resource: services to the list of GVRs to be extracted
-INFO[0000] adding resource: deployments to the list of GVRs to be extracted
-INFO[0000] adding resource: persistentvolumeclaims to the list of GVRs to be extracted
-INFO[0000] No matching cluster-scoped resources found; _cluster/ directory will be empty
-INFO[0000] Writing objects of resource: secrets to the output directory
-INFO[0000] Writing objects of resource: services to the output directory
-INFO[0000] Writing objects of resource: deployments to the output directory
-INFO[0000] Writing objects of resource: persistentvolumeclaims to the output directory
+crane export
+namespace: demo-app
+export-dir: export
+
+[1/5] Discovery ... ok (preferred API lists refreshed)
+[2/5] Listing namespace resources ... <N> API types with ≥1 object
+[3/5] Related cluster-scoped RBAC/SCC ... 0 resources
+[4/5] Related CRDs ... <N> fetched, <N> skipped
+[5/5] Writing YAML ... <N> files written
+
+Summary
+-------
+resources: export/resources/demo-app
+duration: <duration>
+Done.
 ```
 
 What you can expect to see:
 
-- Log lines showing resources discovered for extraction (for example, `secrets`, `services`, `configmaps`, `deployments`, `persistentvolumeclaims`)
-- A write phase with lines like `Writing objects of resource: <name> to the output directory`
-- If no cluster-scoped objects match, a message that `_cluster/` will be empty
+- A progress banner showing the namespace and export directory
+- Five phases tracking progress: Discovery, Listing namespace resources, Related cluster-scoped RBAC/SCC, Related CRDs, Writing YAML
+- A `Summary` section showing the resources location and total duration
 - Exported manifests written under `export/resources/${NAMESPACE}/`
 - If extraction fails for specific objects, failure artifacts are written under `export/failures/${NAMESPACE}/`
+- Individual resource-level details are available with `--debug`
 
 See [export command reference](./commands/export.md) for all flags.
 

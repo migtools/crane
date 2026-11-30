@@ -14,6 +14,12 @@ crane export [flags]
 
 Exported resources are written as individual YAML files under `export/resources/<namespace>/`. Cluster-scoped resources related to the namespace (ClusterRoleBindings, ClusterRoles, SCCs) are written to `export/resources/<namespace>/_cluster/`. Any errors encountered during listing are recorded in `export/failures/<namespace>/`.
 
+### Progress and Reporting
+
+When running `crane export`, the command displays a progress banner and tracks execution through five aggregate phases: Discovery, Listing namespace resources, Related cluster-scoped RBAC/SCC, Related CRDs, and Writing YAML. Upon completion, a `Summary` section reports the resource paths, any recorded list issues or write errors when present, and the total duration.
+
+Detailed per-resource diagnostics are suppressed by default but are available by passing the `--debug` flag.
+
 ### Audit Logging
 
 Every `crane` invocation automatically writes a structured JSON Lines audit log to `audit/.crane-audit.log`. This log captures the full execution history and is persistent across runs (append-only). Support engineers can use these logs to replay or troubleshoot past runs.
