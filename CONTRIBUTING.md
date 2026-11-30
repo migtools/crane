@@ -90,10 +90,16 @@ fmt.Errorf("expected *unstructured.Unstructured but got %T", u)
 
 ## Commit and PR title conventions
 
-Commit messages use Conventional Commits, such as `fix: handle empty namespace`
-or `docs: clarify cluster-free checks`.
+Prefer `<gitmoji> <verb> <subject> <additional info>` for PR titles and commit
+subjects. Use an imperative verb and describe what the PR or commit changes.
+Add context only when it helps explain the change, such as a relevant issue
+reference.
 
-PR titles use the aliases accepted by the
+PR titles must start with an alias accepted by the title check. For commit
+subjects, including `/fs-fix` follow-ups, the alias is optional. See
+[AGENTS.md](AGENTS.md#pull-requests) for how `/fs-code` passes the PR title.
+
+Common aliases from the
 [Konveyor versioning documentation](https://github.com/konveyor/release-tools/blob/main/VERSIONING.md):
 
 - `:bug:` for bug fixes, for example `:bug: Fix empty namespace handling`
@@ -101,9 +107,7 @@ PR titles use the aliases accepted by the
 - `:seedling:` for infrastructure and other changes
 - `:test_tube:` for integration and E2E tests
 
-The validator also accepts `:warning:`, `:sparkles:`, and `:ghost:`. A
-Conventional Commit prefix alone does not satisfy the PR title check.
-Include issue references where applicable.
+The validator also accepts `:warning:`, `:sparkles:`, and `:ghost:`.
 
 ## Pull Request Guidelines
 

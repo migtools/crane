@@ -85,6 +85,13 @@ fmt.Errorf("expected *unstructured.Unstructured but got %T", object)
 
 Use the PR title aliases documented in `CONTRIBUTING.md`; these differ from Conventional Commit prefixes.
 
+When `/fs-code` prepares a new PR, write the first commit subject as a valid PR
+title, for example `:bug: Fix empty namespace handling`. The pinned Fullsend
+publisher takes the title from that subject and has no separate title input.
+This exception only passes the title to the publisher. On an existing PR,
+`/fs-fix` can add `fix: handle empty namespace` without renaming the PR or
+rewriting commit history.
+
 **Body must include:**
 - ## Summary - what changed and why
 - ## Impact - severity, affected components
