@@ -246,11 +246,15 @@ The agent works in a sandbox. Fullsend's publication script pushes the branch
 and opens the PR after the agent exits. The `/fs-code` agent does not push the
 branch, open a PR, or wait for PR CI.
 
-Put the test plan in the agent's final handoff for the future PR. Include local
-check results and identify the exact Ginkgo spec and suite file that PR CI
-should select, the source and target platforms, and the required transfer mode
-when applicable. State that live E2E validation has not run. For example:
+Before exiting, write the `## Test plan` section in the Markdown `pr_body`
+field of `$FULLSEND_OUTPUT_DIR/agent-result.json`. Fullsend's publication script
+uses `pr_body` as the PR description. List which local checks passed or failed.
+Name the exact Ginkgo spec and suite file that PR CI should select, the source and
+target platforms, and the required transfer mode when applicable. State
+explicitly if live E2E validation did not run. For example:
 
+> ## Test plan
+>
 > `make build`, `make test-unit`, and `make test-e2e-compile` passed.
 > `make fmt-check` failed on pre-existing formatting differences.
 > PR CI should run the tier1 spec `[MTA-887] verify flag causes checksum-based rsync to detect content corruption missed by mtime+size comparison`

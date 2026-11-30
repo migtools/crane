@@ -90,17 +90,13 @@ fmt.Errorf("expected *unstructured.Unstructured but got %T", u)
 
 ## Commit and PR title conventions
 
-Prefer `<gitmoji> <verb> <subject> <additional info>` for PR titles and commit
-subjects. Use an imperative verb and describe what the PR or commit changes.
-Add context only when it helps explain the change, such as a relevant issue
-reference.
+Use `type: description` for commit subjects, including `/fs-fix` follow-ups.
+See [AGENTS.md](AGENTS.md#pull-requests) for the `/fs-code` exception when
+opening a new PR.
 
-PR titles must start with an alias accepted by the title check. For commit
-subjects, including `/fs-fix` follow-ups, the alias is optional. See
-[AGENTS.md](AGENTS.md#pull-requests) for how `/fs-code` passes the PR title.
-
-Common aliases from the
-[Konveyor versioning documentation](https://github.com/konveyor/release-tools/blob/main/VERSIONING.md):
+PR titles must start with an alias accepted by the title check. See the
+[Konveyor versioning documentation](https://github.com/konveyor/release-tools/blob/main/VERSIONING.md)
+for the full list. Common aliases include:
 
 - `:bug:` for bug fixes, for example `:bug: Fix empty namespace handling`
 - `:book:` for documentation
