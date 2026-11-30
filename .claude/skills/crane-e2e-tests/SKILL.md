@@ -135,19 +135,32 @@ Pin an unmerged plugin build to its commit and record that revision.
 A local plugin test may skip with a clear reason when its required flag is
 absent. CI intended to cover it must supply that dependency and select the spec.
 
-## Use PR CI when no live cluster is accessible
+## When live clusters are unavailable
 
-If source or target clusters are unavailable, run the cluster-free checks,
-then push the changes and create a PR, or update the existing PR for the task.
-Use its GitHub Actions E2E jobs for live validation instead of stopping at
-successful compilation.
+Run the available cluster-free checks and record their results in the test plan.
 
-Wait for the relevant CI jobs to finish. Use `gh` to inspect check results,
-failed-job logs, test reports, artifacts, and review feedback. Confirm that
-the intended spec executed in the required transfer mode. Investigate failures
-and review findings against the current code, push fixes for valid issues,
-and inspect the resulting runs again. Preserve the scenario's intended
-assertions and required coverage.
+### Before publication with `/fs-code`
+
+The agent works in a sandbox. Fullsend's publication script pushes the branch
+and opens the PR after the agent exits. Do not push the branch, open a PR, or
+wait for PR CI from the `/fs-code` run.
+
+Include the test plan in the final handoff for the future PR. List each local
+check and whether it passed or failed. Name the exact Ginkgo spec and suite
+file that PR CI should select, the required source and target platforms, and
+the transfer mode (direct or indirect, if applicable). State that live E2E
+validation has not run.
+
+### On an existing PR
+
+Use the relevant E2E jobs for the current PR revision. Wait for those jobs to
+finish if they are running. Use `gh` to inspect check results, failed-job
+logs, test reports, artifacts, and review feedback. Check the named spec's
+result in the Ginkgo report or output and verify the actual platform pair and
+transfer mode against the job configuration and logs. A green job with a
+skipped or unselected spec does not count. Investigate failures and review
+findings against the current code, and check the next run after any fixes.
+Preserve the scenario's intended assertions and required coverage.
 
 Update the PR test plan with run links and actual outcomes. Distinguish test
 defects from infrastructure failures or unrelated failures. If CI cannot run

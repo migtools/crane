@@ -107,7 +107,10 @@ Identify the repository and immutable commit for an unmerged plugin change.
 ```text
 Use /crane-e2e-tests to test crane-plugin-openshift commit <sha>. Reuse the CI
 plugin build action and pass its output through --plugin-dir in applicable
-full, focused, and indirect jobs. Confirm the requested scenario executes.
+full, focused, and indirect jobs. If clusters are unavailable before publication,
+report local check results and mark live E2E as not run. Name the spec,
+platform pair, and transfer mode for PR CI. On an existing PR, check the spec's
+result in the Ginkgo report and verify the platform pair and transfer mode.
 ```
 
 ## Information to include
@@ -139,8 +142,8 @@ When the skill is active, Claude Code should:
 6. Add assertions for generated artifacts and target-cluster state.
 7. Account for asynchronous creation and deletion without adding fixed sleeps.
 8. Run the shared build, unit-test, E2E compilation, and formatting commands, followed by the focused Ginkgo scenario when its environment is available.
-9. If clusters are unavailable, create or update the task's PR and wait for its E2E CI. Analyze failures and review feedback, fix valid issues, and inspect follow-up runs.
-10. Report compile and unit results separately from live execution, including whether the requested scenario ran, passed, failed, or skipped.
+9. If clusters are unavailable, follow the instructions below for [work before publication](#before-publication-with-fs-code) or [verification on an existing PR](#on-an-existing-pr).
+10. Report compile and unit results separately from live execution. For live checks, say whether the requested spec passed, failed, skipped, or was not selected.
 
 ## Reviewing the result
 
@@ -160,7 +163,9 @@ Before accepting generated changes, verify:
   on the target. The test plan identifies applicable platform pairs that could
   not run and distinguishes synthetic exports from live source coverage.
 - Full, focused, and indirect CI jobs receive new flags and dependencies where needed.
-- Ginkgo output or reports confirm that the requested scenario executed; a green job with only skipped or unselected specs is not validation.
+- For any claimed live result, the Ginkgo report or output confirms that the
+  requested spec ran on the required platform pair and in the required transfer
+  mode. A green job with a skipped or unselected spec is not validation.
 - The final response states which tests actually ran and which require a cluster.
 
 ## Verification commands
@@ -233,15 +238,36 @@ pairs or specs that did not run and explain why.
 
 ### When clusters are unavailable
 
-After the cluster-free checks, push the changes and create a PR, or update
-the existing task PR. Use its E2E CI for live validation and wait for the
-relevant jobs to complete.
+Run the available cluster-free checks and record what passed and what failed.
 
-Inspect CI logs, reports, artifacts, and review feedback. Check that the
-requested spec actually executed, address valid failures and findings, and
-inspect the next CI run after pushing fixes. Record run links and outcomes
-in the PR test plan. If CI or required platform coverage is unavailable,
-report the blocker and mark that live validation as incomplete.
+#### Before publication with `/fs-code`
+
+The agent works in a sandbox. Fullsend's publication script pushes the branch
+and opens the PR after the agent exits. The `/fs-code` agent does not push the
+branch, open a PR, or wait for PR CI.
+
+Put the test plan in the agent's final handoff for the future PR. Include local
+check results and identify the exact Ginkgo spec and suite file that PR CI
+should select, the source and target platforms, and the required transfer mode
+when applicable. State that live E2E validation has not run. For example:
+
+> `make build`, `make test-unit`, and `make test-e2e-compile` passed.
+> `make fmt-check` failed on pre-existing formatting differences.
+> PR CI should run the tier1 spec `[MTA-887] verify flag causes checksum-based rsync to detect content corruption missed by mtime+size comparison`
+> in `e2e-tests/tests/tier1/mta_887_verify_flag_checksum_test.go` on
+> Kubernetes (minikube) to Kubernetes (minikube) with direct PVC transfer.
+> Live E2E validation has not run because no test clusters were available.
+
+#### On an existing PR
+
+Use the relevant E2E jobs for the current PR revision. Once they finish,
+inspect the Ginkgo report or output for the exact spec's result. Check the
+job configuration and logs to confirm the source and target platforms and
+the effective transfer mode. A green job is insufficient if the spec was
+skipped or not selected. Address valid failures and review findings, then
+check the next run after any fixes. Record run links and outcomes in the PR
+test plan. If CI did not run the spec or could not provide the required
+platform pair or mode, record the blocker and leave live validation incomplete.
 
 ## Background
 
