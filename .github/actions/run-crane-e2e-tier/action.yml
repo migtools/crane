@@ -53,6 +53,10 @@ inputs:
     description: Path to local rclone.conf file for indirect transfer
     required: false
     default: ""
+  install_shipwright:
+    description: Install Tekton/Shipwright and build the BuildConfig-to-Shipwright plugin (only needed for shipwright-labeled tests)
+    required: false
+    default: "false"
 
 runs:
   using: composite
@@ -67,6 +71,7 @@ runs:
         tgt_user: ${{ inputs.tgt_user }}
 
     - name: Setup BuildConfig CRD and Shipwright
+      if: inputs.install_shipwright == 'true'
       uses: ./.github/actions/setup-shipwright-buildconfig
       with:
         source_context: ${{ inputs.source_context }}
@@ -112,6 +117,7 @@ runs:
       uses: ./.github/actions/build-openshift-plugin
 
     - name: Build BuildConfig to Shipwright plugin
+      if: inputs.install_shipwright == 'true'
       shell: bash
       env:
         PLUGIN_DIR: ${{ steps.openshift_plugin.outputs.plugin_dir }}

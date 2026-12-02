@@ -12,15 +12,46 @@ permissions:
   contents: read
 
 jobs:
+  detect-shipwright-tests:
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: read
+    outputs:
+      has_shipwright_tests: ${{ steps.detect.outputs.has_shipwright_tests }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect shipwright-labeled tests
+        id: detect
+        run: |
+          if grep -REq 'Label\([^)]*shipwright' e2e-tests/tests; then
+            echo "has_shipwright_tests=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_shipwright_tests=false" >> "$GITHUB_OUTPUT"
+          fi
+
   run-e2e:
     uses: ./.github/workflows/reusable-e2e-tier-tests.yml
     with:
       checkout_ref: ${{ github.ref_name }}
-      label_filter: tier0
+      label_filter: "tier0 && !shipwright"
+
+  # Tekton/Shipwright are only installed for the dedicated shipwright tests.
+  run-e2e-shipwright:
+    needs: detect-shipwright-tests
+    if: needs.detect-shipwright-tests.outputs.has_shipwright_tests == 'true'
+    uses: ./.github/workflows/reusable-e2e-tier-tests.yml
+    with:
+      checkout_ref: ${{ github.ref_name }}
+      label_filter: shipwright
+      install_shipwright: true
 
   notify-on-nightly-failure:
-    needs: run-e2e
-    if: ${{ always() && needs.run-e2e.result == 'failure' && github.event_name == 'schedule' }}
+    needs:
+      - run-e2e
+      - run-e2e-shipwright
+    if: ${{ always() && (needs.run-e2e.result == 'failure' || needs.run-e2e-shipwright.result == 'failure') && github.event_name == 'schedule' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
@@ -36,8 +67,10 @@ jobs:
             Failed Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
   notify-on-push-failure:
-    needs: run-e2e
-    if: ${{ always() && needs.run-e2e.result == 'failure' && github.event_name == 'push' }}
+    needs:
+      - run-e2e
+      - run-e2e-shipwright
+    if: ${{ always() && (needs.run-e2e.result == 'failure' || needs.run-e2e-shipwright.result == 'failure') && github.event_name == 'push' }}
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
