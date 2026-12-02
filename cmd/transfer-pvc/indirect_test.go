@@ -18,7 +18,10 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/rest"
+	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 )
 
 func TestRcloneObscure(t *testing.T) {
@@ -962,5 +965,102 @@ func TestWarningEvents(t *testing.T) {
 	}
 	if !strings.Contains(joinedNoUID, "ProvisioningFailed") {
 		t.Errorf("with empty podUID, UID-less PVC event should still be accepted, got %q", joinedNoUID)
+	}
+}
+
+// TestStartupDiagnosticsCapturedBeforeCleanup guards the ordering contract for
+// issue #997: when a mover pod times out on startup, followPodLogsUntilComplete
+// must gather the diagnostics (which read the live pod) and bake them into the
+// returned error *before* the caller's deferred cleanup deletes the pod. If a
+// future change deleted the pod concurrently or before the read, the diagnostics
+// would be empty and this test would catch it.
+//
+// The test records the sequence of pod operations seen by the client. It drives
+// the real followPodLogsUntilComplete (with a shortened podStartTimeout) inside a
+// closure that mirrors the production caller's `defer <delete pod>` pattern, then
+// asserts the delete is the last pod operation and at least one read precedes it.
+func TestStartupDiagnosticsCapturedBeforeCleanup(t *testing.T) {
+	// Shorten the startup wait so the timeout branch fires immediately.
+	oldTimeout := podStartTimeout
+	podStartTimeout = 10 * time.Millisecond
+	defer func() { podStartTimeout = oldTimeout }()
+
+	const ns = "test-ns"
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "rclone-mover", Namespace: ns, UID: types.UID("pod-uid")},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			Conditions: []corev1.PodCondition{{
+				Type:    corev1.PodScheduled,
+				Status:  corev1.ConditionFalse,
+				Reason:  "Unschedulable",
+				Message: "0/3 nodes are available",
+			}},
+		},
+	}
+
+	// ops records, in order, each pod GET and DELETE the client observes.
+	var ops []string
+	c := fake.NewClientBuilder().
+		WithScheme(newTestScheme()).
+		WithRuntimeObjects(pod).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Get: func(ctx context.Context, cl client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					ops = append(ops, "GET pod")
+				}
+				return cl.Get(ctx, key, obj, opts...)
+			},
+			Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
+				if _, ok := obj.(*corev1.Pod); ok {
+					ops = append(ops, "DELETE pod")
+				}
+				return cl.Delete(ctx, obj, opts...)
+			},
+		}).
+		Build()
+
+	// Mirror the production caller: the deferred cleanup (pod delete) must run
+	// only after followPodLogsUntilComplete has returned.
+	err := func() error {
+		defer func() {
+			_ = c.Delete(context.TODO(), pod)
+		}()
+		return followPodLogsUntilComplete(
+			&rest.Config{Host: "http://127.0.0.1:1"},
+			c, pod.Name, ns, "rclone", logrus.StandardLogger(), nil)
+	}()
+
+	// 1. The timeout error must carry diagnostics read from the live pod.
+	if err == nil {
+		t.Fatal("expected a startup timeout error, got nil")
+	}
+	if !strings.Contains(err.Error(), "timed out waiting for pod") {
+		t.Fatalf("expected startup timeout error, got: %v", err)
+	}
+	if !strings.Contains(err.Error(), "Unschedulable") {
+		t.Fatalf("diagnostics missing from error (pod read did not land before return): %v", err)
+	}
+
+	// 2. Ordering: the pod delete must be the final pod operation, and at least
+	// one pod read must precede it. Any concurrent/early deletion breaks this.
+	if len(ops) == 0 || ops[len(ops)-1] != "DELETE pod" {
+		t.Fatalf("expected DELETE pod to be the last pod operation, got sequence: %v", ops)
+	}
+	deletes := 0
+	firstDelete := -1
+	for i, op := range ops {
+		if op == "DELETE pod" {
+			deletes++
+			if firstDelete == -1 {
+				firstDelete = i
+			}
+		}
+	}
+	if deletes != 1 {
+		t.Fatalf("expected exactly one DELETE pod, got %d in sequence: %v", deletes, ops)
+	}
+	if firstDelete == 0 {
+		t.Fatalf("expected at least one pod read before the delete, got sequence: %v", ops)
 	}
 }

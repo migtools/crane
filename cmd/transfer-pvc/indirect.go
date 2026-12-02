@@ -31,6 +31,12 @@ import (
 	"github.com/konveyor/crane-lib/state_transfer/transfer/indirect"
 )
 
+// podStartTimeout bounds how long followPodLogsUntilComplete waits for a mover
+// pod to reach Running before giving up and reporting startup diagnostics. It is
+// a package variable (not a literal) so tests can shorten it; production code
+// never reassigns it.
+var podStartTimeout = 5 * time.Minute
+
 func (t *TransferPVCCommand) runIndirect() error {
 	crlog.InitControllerRuntimeLogger("transfer-pvc")
 	log := t.log
@@ -544,8 +550,8 @@ func followPodLogsUntilComplete(restCfg *rest.Config, c client.Client, podName, 
 		return fmt.Errorf("failed to create clientset: %w", err)
 	}
 
-	// Wait for pod to be running (5-minute timeout to catch ImagePullBackOff, Unschedulable, etc.)
-	startCtx, startCancel := context.WithTimeout(context.TODO(), 5*time.Minute)
+	// Wait for pod to be running (podStartTimeout catches ImagePullBackOff, Unschedulable, etc.)
+	startCtx, startCancel := context.WithTimeout(context.TODO(), podStartTimeout)
 	defer startCancel()
 	if err := wait.PollUntilContextCancel(startCtx, 3*time.Second, true, func(ctx context.Context) (bool, error) {
 		pod := &corev1.Pod{}
