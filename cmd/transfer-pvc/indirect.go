@@ -976,10 +976,10 @@ func storageClassHint(ctx context.Context, c client.Client, pvcs map[string]*cor
 		if name == destPVCName {
 			switch {
 			case downloadOnly && len(available) == 0:
-				hints = append(hints, fmt.Sprintf("destination PVC %q requests missing storage class %s and none are defined; --download-only reuses the pre-created PVC (--dest-storage-class won't help) — recreate it from its manifest with a valid class (confirm it's the right PVC first)",
+				hints = append(hints, fmt.Sprintf("destination PVC %q requests missing storage class %s and none are defined; in --download-only mode crane doesn't create the destination PVC, so --dest-storage-class won't help; it reuses the pre-created PVC — recreate it from its manifest with a valid class (make sure you delete the broken destination PVC, not another one)",
 					name, class))
 			case downloadOnly:
-				hints = append(hints, fmt.Sprintf("destination PVC %q requests missing storage class %s; --download-only reuses the pre-created PVC (--dest-storage-class won't help) — recreate it from its manifest with one of: %s (confirm it's the right PVC first)",
+				hints = append(hints, fmt.Sprintf("destination PVC %q requests missing storage class %s; in --download-only mode crane doesn't create the destination PVC, so --dest-storage-class won't help; it reuses the pre-created PVC — recreate it from its manifest with one of: %s (make sure you delete the broken destination PVC, not another one)",
 					name, class, strings.Join(available, ", ")))
 			case len(available) == 0:
 				hints = append(hints, fmt.Sprintf("destination PVC %q requests storage class %s which does not exist, and no storage classes are defined on the destination cluster%s",

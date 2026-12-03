@@ -598,9 +598,9 @@ func TestPodStartupDiagnostics(t *testing.T) {
 			podName:      "rclone-download",
 			wantContains: []string{
 				`PVC dest-pvc: phase=Pending storageClass="fast"`,
-				`--download-only reuses the pre-created PVC`,
+				`in --download-only mode crane doesn't create the destination PVC, so --dest-storage-class won't help`,
 				`recreate it from its manifest with one of: gp2 (default)`,
-				"confirm it's the right PVC first",
+				"make sure you delete the broken destination PVC, not another one",
 			},
 			wantOmits: []string{"re-run with --dest-storage-class"},
 		},
@@ -729,13 +729,13 @@ func TestStorageClassHintRole(t *testing.T) {
 		if strings.Contains(got, "re-run with --dest-storage-class") {
 			t.Errorf("hint %q must not suggest re-running with --dest-storage-class in --download-only mode", got)
 		}
-		if !strings.Contains(got, "--download-only reuses the pre-created PVC") {
-			t.Errorf("hint %q should explain that --download-only reuses the pre-created PVC", got)
+		if !strings.Contains(got, "in --download-only mode crane doesn't create the destination PVC, so --dest-storage-class won't help") {
+			t.Errorf("hint %q should explain that crane doesn't create the destination PVC in --download-only mode", got)
 		}
 		if !strings.Contains(got, "recreate it from its manifest") {
 			t.Errorf("hint %q should tell the user to recreate the PVC from its manifest", got)
 		}
-		if !strings.Contains(got, "confirm it's the right PVC first") {
+		if !strings.Contains(got, "make sure you delete the broken destination PVC, not another one") {
 			t.Errorf("hint %q should keep the identity caution for the destination PVC", got)
 		}
 	})
