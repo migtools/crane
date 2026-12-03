@@ -223,7 +223,7 @@ func (t *TransferPVCCommand) runIndirectUploadOnly() error {
 		log.Debugf("Upload failed: %v", err)
 		return fmt.Errorf("upload failed: %w", err)
 	}
-	if err := followPodLogsUntilComplete(srcCfg, srcClient, uploadPod.Name, uploadPod.Namespace, "rclone", log, nil); err != nil {
+	if err := followPodLogsUntilComplete(srcCfg, srcClient, uploadPod.Name, uploadPod.Namespace, "rclone", log, nil, false); err != nil {
 		return fmt.Errorf("upload pod failed: %w", err)
 	}
 	fmt.Fprintln(os.Stderr, "[2/4] Uploading data to cloud storage ... ok")
@@ -233,7 +233,7 @@ func (t *TransferPVCCommand) runIndirectUploadOnly() error {
 			return transfer.CleanupCloudData(context.TODO(), srcClient, srcPVC.Namespace, srcPVC.Name, srcPVC.Namespace, srcPVC.Name)
 		},
 		func(pod *corev1.Pod) error {
-			return followPodLogsUntilComplete(srcCfg, srcClient, pod.Name, pod.Namespace, "rclone", log, nil)
+			return followPodLogsUntilComplete(srcCfg, srcClient, pod.Name, pod.Namespace, "rclone", log, nil, false)
 		},
 	)
 
@@ -301,7 +301,7 @@ func (t *TransferPVCCommand) runIndirectDownloadOnly() error {
 	if err != nil {
 		return fmt.Errorf("download failed: %w", err)
 	}
-	if err := followPodLogsUntilComplete(destCfg, destClient, downloadPod.Name, downloadPod.Namespace, "rclone", log, destPVC); err != nil {
+	if err := followPodLogsUntilComplete(destCfg, destClient, downloadPod.Name, downloadPod.Namespace, "rclone", log, destPVC, true); err != nil {
 		return fmt.Errorf("download pod failed: %w", err)
 	}
 	fmt.Fprintln(os.Stderr, "[2/4] Downloading data from cloud storage ... ok")
@@ -311,7 +311,7 @@ func (t *TransferPVCCommand) runIndirectDownloadOnly() error {
 			return transfer.CleanupCloudData(context.TODO(), destClient, destPVC.Namespace, destPVC.Name, t.PVC.Namespace.source, t.PVC.Name.source)
 		},
 		func(pod *corev1.Pod) error {
-			return followPodLogsUntilComplete(destCfg, destClient, pod.Name, pod.Namespace, "rclone", log, nil)
+			return followPodLogsUntilComplete(destCfg, destClient, pod.Name, pod.Namespace, "rclone", log, nil, true)
 		},
 	)
 
@@ -417,7 +417,7 @@ func (t *TransferPVCCommand) runIndirectFull() error {
 		log.Debugf("Upload failed: %v", err)
 		return fmt.Errorf("upload failed: %w", err)
 	}
-	if err := followPodLogsUntilComplete(srcCfg, srcClient, uploadPod.Name, uploadPod.Namespace, "rclone", log, nil); err != nil {
+	if err := followPodLogsUntilComplete(srcCfg, srcClient, uploadPod.Name, uploadPod.Namespace, "rclone", log, nil, false); err != nil {
 		return fmt.Errorf("upload pod failed: %w", err)
 	}
 	fmt.Fprintln(os.Stderr, "[3/6] Uploading data to cloud storage ... ok")
@@ -428,7 +428,7 @@ func (t *TransferPVCCommand) runIndirectFull() error {
 		log.Debugf("Download failed: %v", err)
 		return fmt.Errorf("download failed: %w", err)
 	}
-	if err := followPodLogsUntilComplete(destCfg, destClient, downloadPod.Name, downloadPod.Namespace, "rclone", log, destPVC); err != nil {
+	if err := followPodLogsUntilComplete(destCfg, destClient, downloadPod.Name, downloadPod.Namespace, "rclone", log, destPVC, false); err != nil {
 		return fmt.Errorf("download pod failed: %w", err)
 	}
 	fmt.Fprintln(os.Stderr, "[4/6] Downloading data from cloud storage ... ok")
@@ -440,7 +440,7 @@ func (t *TransferPVCCommand) runIndirectFull() error {
 			return transfer.CleanupCloudData(context.TODO(), srcClient, srcPVC.Namespace, srcPVC.Name, srcPVC.Namespace, srcPVC.Name)
 		},
 		func(pod *corev1.Pod) error {
-			return followPodLogsUntilComplete(srcCfg, srcClient, pod.Name, pod.Namespace, "rclone", log, nil)
+			return followPodLogsUntilComplete(srcCfg, srcClient, pod.Name, pod.Namespace, "rclone", log, nil, false)
 		},
 	)
 
@@ -543,7 +543,7 @@ func hasRcloneSection(configData []byte, name string) bool {
 	return false
 }
 
-func followPodLogsUntilComplete(restCfg *rest.Config, c client.Client, podName, namespace, containerName string, log *logrus.Logger, destinationPVC *corev1.PersistentVolumeClaim) error {
+func followPodLogsUntilComplete(restCfg *rest.Config, c client.Client, podName, namespace, containerName string, log *logrus.Logger, destinationPVC *corev1.PersistentVolumeClaim, downloadOnly bool) error {
 	clientset, err := kubernetes.NewForConfig(restCfg)
 	if err != nil {
 		log.Debugf("Failed to create clientset: %v", err)
@@ -570,11 +570,19 @@ func followPodLogsUntilComplete(restCfg *rest.Config, c client.Client, podName, 
 			return false, nil
 		}
 	}); err != nil {
+		// Attach startup diagnostics to both the early provisioning-failure return
+		// and the timeout (issue #997): when the PVC reports a missing storage class
+		// before the timeout we still return early, but the remediation hint must
+		// reach the user either way.
+		diag := podStartupDiagnostics(c, podName, namespace, containerName, destinationPVC, downloadOnly, log)
 		if err != context.DeadlineExceeded {
+			if diag != "" {
+				return fmt.Errorf("waiting for pod %s/%s to start: %w\n%s", namespace, podName, err, diag)
+			}
 			return fmt.Errorf("waiting for pod %s/%s to start: %w", namespace, podName, err)
 		}
 		log.Debugf("Timed out waiting for pod %s/%s to start: %v", namespace, podName, err)
-		if diag := podStartupDiagnostics(c, podName, namespace, containerName, destinationPVC, log); diag != "" {
+		if diag != "" {
 			return fmt.Errorf("timed out waiting for pod %s/%s to start: %w\n%s", namespace, podName, err, diag)
 		}
 		return fmt.Errorf("timed out waiting for pod %s/%s to start: %w", namespace, podName, err)
@@ -705,12 +713,14 @@ func captureTerminationReason(pod *corev1.Pod, containerName string) string {
 // out before reaching Running, so the error explains why instead of only naming
 // the pod (issue #997): pod phase and PodScheduled condition, container waiting
 // reasons, each referenced PVC's binding status and storage class, recent
-// Warning events, and a --dest-storage-class hint when a referenced storage
-// class is missing.
+// Warning events, and a storage-class remediation hint when a referenced storage
+// class is missing. The hint adapts to downloadOnly: a full transfer is told to
+// re-run with --dest-storage-class, while --download-only (which never creates the
+// destination PVC) is told to recreate the pre-created PVC from its manifest.
 //
 // Every read is best-effort and bounded by a short context, so an RBAC denial or
 // slow API server only shrinks the report. Returns "" when nothing is collected.
-func podStartupDiagnostics(c client.Client, podName, namespace, containerName string, destinationPVC *corev1.PersistentVolumeClaim, log *logrus.Logger) string {
+func podStartupDiagnostics(c client.Client, podName, namespace, containerName string, destinationPVC *corev1.PersistentVolumeClaim, downloadOnly bool, log *logrus.Logger) string {
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 
@@ -780,13 +790,13 @@ func podStartupDiagnostics(c client.Client, podName, namespace, containerName st
 		}
 	}
 
-	// A hint when an unbound PVC names a missing storage class. Only the
-	// destination PVC (if known) can be fixed with --dest-storage-class.
+	// Hint for an unbound PVC with a missing storage class (download-only skips
+	// --dest-storage-class, which can't change a pre-created PVC).
 	destPVCName := ""
 	if destinationPVC != nil {
 		destPVCName = destinationPVC.Name
 	}
-	if hint := storageClassHint(ctx, c, pvcObjs, destPVCName, log); hint != "" {
+	if hint := storageClassHint(ctx, c, pvcObjs, destPVCName, downloadOnly, log); hint != "" {
 		lines = append(lines, "hint: "+hint)
 	}
 
@@ -906,10 +916,12 @@ func eventTime(e corev1.Event) time.Time {
 
 // storageClassHint suggests fixes when an unbound PVC requests a missing storage
 // class, naming each affected PVC and the classes that do exist. Only the
-// destination PVC (matched by destPVCName) gets --dest-storage-class guidance and
-// the data-safety warning, since that flag cannot fix a source PVC. Returns ""
-// when every referenced PVC is bound or names a class that exists.
-func storageClassHint(ctx context.Context, c client.Client, pvcs map[string]*corev1.PersistentVolumeClaim, destPVCName string, log *logrus.Logger) string {
+// destination PVC (matched by destPVCName) gets destination-specific guidance and
+// the identity caution; other PVCs (e.g. a source PVC) get only a bare
+// "class not found" line. When downloadOnly is true the hint skips
+// --dest-storage-class (which can't change a pre-created PVC) and says to recreate
+// it from its manifest. Returns "" when every PVC is bound or names a real class.
+func storageClassHint(ctx context.Context, c client.Client, pvcs map[string]*corev1.PersistentVolumeClaim, destPVCName string, downloadOnly bool, log *logrus.Logger) string {
 	// Non-empty class requested by each still-unbound PVC, keyed by PVC name.
 	requested := map[string]string{}
 	for name, pvc := range pvcs {
@@ -954,19 +966,26 @@ func storageClassHint(ctx context.Context, c client.Client, pvcs map[string]*cor
 	sort.Strings(missing)
 
 	// A PVC's storage class is immutable, so --dest-storage-class only applies to a
-	// newly created PVC; an existing one must be remediated by hand (and may hold
-	// data, so review before removing).
-	const destRemediation = "; the existing destination PVC's storage class cannot be changed in place, so remediate it by hand (it may contain data — review before removing) before retrying"
+	// newly created PVC; an existing one must be remediated by hand (confirm it is
+	// the right PVC before replacing it).
+	const destRemediation = "; the existing destination PVC's storage class cannot be changed in place, so remediate it by hand (confirm it's the right PVC before replacing it) before retrying"
 
 	var hints []string
 	for _, name := range missing {
 		class := fmt.Sprintf("%q", requested[name])
 		if name == destPVCName {
-			if len(available) == 0 {
+			switch {
+			case downloadOnly && len(available) == 0:
+				hints = append(hints, fmt.Sprintf("destination PVC %q requests missing storage class %s and none are defined; --download-only reuses the pre-created PVC (--dest-storage-class won't help) — recreate it from its manifest with a valid class (confirm it's the right PVC first)",
+					name, class))
+			case downloadOnly:
+				hints = append(hints, fmt.Sprintf("destination PVC %q requests missing storage class %s; --download-only reuses the pre-created PVC (--dest-storage-class won't help) — recreate it from its manifest with one of: %s (confirm it's the right PVC first)",
+					name, class, strings.Join(available, ", ")))
+			case len(available) == 0:
 				hints = append(hints, fmt.Sprintf("destination PVC %q requests storage class %s which does not exist, and no storage classes are defined on the destination cluster%s",
 					name, class, destRemediation))
-			} else {
-				hints = append(hints, fmt.Sprintf("destination PVC %q requests storage class %s which does not exist; re-run with --dest-storage-class set to one of: %s%s",
+			default:
+				hints = append(hints, fmt.Sprintf("destination PVC %q requests storage class %s which does not exist; for a full indirect transfer, re-run with --dest-storage-class set to one of: %s%s",
 					name, class, strings.Join(available, ", "), destRemediation))
 			}
 			continue

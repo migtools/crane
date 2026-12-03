@@ -569,6 +569,7 @@ func TestPodStartupDiagnostics(t *testing.T) {
 		name         string
 		objs         []runtime.Object
 		destPVC      *corev1.PersistentVolumeClaim
+		downloadOnly bool
 		podName      string
 		wantContains []string
 		wantOmits    []string
@@ -586,8 +587,22 @@ func TestPodStartupDiagnostics(t *testing.T) {
 				`PVC dest-pvc: phase=Pending storageClass="fast"`,
 				"warning events:",
 				`ProvisioningFailed: storageclass.storage.k8s.io "fast" not found`,
-				`re-run with --dest-storage-class set to one of: gp2 (default)`,
+				`for a full indirect transfer, re-run with --dest-storage-class set to one of: gp2 (default)`,
 			},
+		},
+		{
+			name:         "download-only avoids --dest-storage-class for pre-created PVC",
+			objs:         []runtime.Object{pendingUnschedulablePod, missingSCPVC, provisioningEvent, existingSC},
+			destPVC:      missingSCPVC,
+			downloadOnly: true,
+			podName:      "rclone-download",
+			wantContains: []string{
+				`PVC dest-pvc: phase=Pending storageClass="fast"`,
+				`--download-only reuses the pre-created PVC`,
+				`recreate it from its manifest with one of: gp2 (default)`,
+				"confirm it's the right PVC first",
+			},
+			wantOmits: []string{"re-run with --dest-storage-class"},
 		},
 		{
 			name:    "bound pvc produces no storage class hint",
@@ -638,7 +653,7 @@ func TestPodStartupDiagnostics(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			c := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(tt.objs...).Build()
-			got := podStartupDiagnostics(c, tt.podName, "test-ns", "rclone", tt.destPVC, logrus.StandardLogger())
+			got := podStartupDiagnostics(c, tt.podName, "test-ns", "rclone", tt.destPVC, tt.downloadOnly, logrus.StandardLogger())
 			if tt.wantEmpty {
 				if got != "" {
 					t.Fatalf("podStartupDiagnostics() = %q, want empty", got)
@@ -672,7 +687,7 @@ func TestStorageClassHintNoStorageClassesDefined(t *testing.T) {
 			Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
 		},
 	}
-	got := storageClassHint(context.Background(), c, pvcs, "dest-pvc", logrus.StandardLogger())
+	got := storageClassHint(context.Background(), c, pvcs, "dest-pvc", false, logrus.StandardLogger())
 	if !strings.Contains(got, "no storage classes are defined") {
 		t.Errorf("storageClassHint() = %q, want mention of no storage classes defined", got)
 	}
@@ -689,18 +704,39 @@ func TestStorageClassHintRole(t *testing.T) {
 		}
 	}
 
-	t.Run("destination PVC gets --dest-storage-class guidance and data-safety warning", func(t *testing.T) {
+	t.Run("destination PVC gets --dest-storage-class guidance and identity caution", func(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(newTestScheme()).WithRuntimeObjects(existingSC).Build()
 		pvcs := map[string]*corev1.PersistentVolumeClaim{"dest-pvc": pvc("dest-pvc")}
-		got := storageClassHint(context.Background(), c, pvcs, "dest-pvc", logrus.StandardLogger())
+		got := storageClassHint(context.Background(), c, pvcs, "dest-pvc", false, logrus.StandardLogger())
 		if !strings.Contains(got, `destination PVC "dest-pvc"`) {
 			t.Errorf("hint %q should name the destination PVC", got)
 		}
 		if !strings.Contains(got, "--dest-storage-class") {
 			t.Errorf("hint %q should mention --dest-storage-class for the destination PVC", got)
 		}
-		if !strings.Contains(got, "may contain data") {
-			t.Errorf("hint %q should keep the data-safety warning for the destination PVC", got)
+		if !strings.Contains(got, "confirm it's the right PVC") {
+			t.Errorf("hint %q should keep the identity caution for the destination PVC", got)
+		}
+	})
+
+	t.Run("download-only destination PVC avoids --dest-storage-class", func(t *testing.T) {
+		c := fake.NewClientBuilder().WithScheme(newTestScheme()).WithRuntimeObjects(existingSC).Build()
+		pvcs := map[string]*corev1.PersistentVolumeClaim{"dest-pvc": pvc("dest-pvc")}
+		got := storageClassHint(context.Background(), c, pvcs, "dest-pvc", true, logrus.StandardLogger())
+		if !strings.Contains(got, `destination PVC "dest-pvc"`) {
+			t.Errorf("hint %q should name the destination PVC", got)
+		}
+		if strings.Contains(got, "re-run with --dest-storage-class") {
+			t.Errorf("hint %q must not suggest re-running with --dest-storage-class in --download-only mode", got)
+		}
+		if !strings.Contains(got, "--download-only reuses the pre-created PVC") {
+			t.Errorf("hint %q should explain that --download-only reuses the pre-created PVC", got)
+		}
+		if !strings.Contains(got, "recreate it from its manifest") {
+			t.Errorf("hint %q should tell the user to recreate the PVC from its manifest", got)
+		}
+		if !strings.Contains(got, "confirm it's the right PVC first") {
+			t.Errorf("hint %q should keep the identity caution for the destination PVC", got)
 		}
 	})
 
@@ -708,14 +744,14 @@ func TestStorageClassHintRole(t *testing.T) {
 		c := fake.NewClientBuilder().WithScheme(newTestScheme()).WithRuntimeObjects(existingSC).Build()
 		// destPVCName is empty, as on the upload (source-side) pod path.
 		pvcs := map[string]*corev1.PersistentVolumeClaim{"src-pvc": pvc("src-pvc")}
-		got := storageClassHint(context.Background(), c, pvcs, "", logrus.StandardLogger())
+		got := storageClassHint(context.Background(), c, pvcs, "", false, logrus.StandardLogger())
 		if !strings.Contains(got, `PVC "src-pvc"`) {
 			t.Errorf("hint %q should name the source PVC", got)
 		}
 		if strings.Contains(got, "--dest-storage-class") {
 			t.Errorf("hint %q must not suggest --dest-storage-class for a source PVC", got)
 		}
-		if strings.Contains(got, "may contain data") {
+		if strings.Contains(got, "confirm it's the right PVC") {
 			t.Errorf("hint %q must not attach the destination remediation to a source PVC", got)
 		}
 	})
@@ -1028,7 +1064,7 @@ func TestStartupDiagnosticsCapturedBeforeCleanup(t *testing.T) {
 		}()
 		return followPodLogsUntilComplete(
 			&rest.Config{Host: "http://127.0.0.1:1"},
-			c, pod.Name, ns, "rclone", logrus.StandardLogger(), nil)
+			c, pod.Name, ns, "rclone", logrus.StandardLogger(), nil, false)
 	}()
 
 	// 1. The timeout error must carry diagnostics read from the live pod.
@@ -1062,5 +1098,79 @@ func TestStartupDiagnosticsCapturedBeforeCleanup(t *testing.T) {
 	}
 	if firstDelete == 0 {
 		t.Fatalf("expected at least one pod read before the delete, got sequence: %v", ops)
+	}
+}
+
+// TestEarlyProvisioningFailureCarriesDiagnostics covers the issue #997 example:
+// the destination PVC reports a missing StorageClass (ProvisioningFailed event)
+// before the startup timeout, so followPodLogsUntilComplete returns early via the
+// provisioning error. That early return must still carry the startup diagnostics
+// and the storage-class remediation hint, not just the bare provisioning error.
+func TestEarlyProvisioningFailureCarriesDiagnostics(t *testing.T) {
+	// Keep the timeout long so the test fails loudly if the early provisioning
+	// return regresses into a timeout instead.
+	oldTimeout := podStartTimeout
+	podStartTimeout = 30 * time.Second
+	defer func() { podStartTimeout = oldTimeout }()
+
+	const ns = "test-ns"
+	fast := "fast"
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: "rclone-download", Namespace: ns, UID: types.UID("pod-uid")},
+		Status: corev1.PodStatus{
+			Phase: corev1.PodPending,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:  "rclone",
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ContainerCreating"}},
+			}},
+		},
+	}
+	destPVC := &corev1.PersistentVolumeClaim{
+		ObjectMeta: metav1.ObjectMeta{Name: "dest-pvc", Namespace: ns, UID: types.UID("dest-uid")},
+		Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: &fast},
+		Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
+	}
+	provisioningEvent := &corev1.Event{
+		ObjectMeta:     metav1.ObjectMeta{Name: "evt-1", Namespace: ns},
+		Type:           corev1.EventTypeWarning,
+		Reason:         "ProvisioningFailed",
+		Message:        `storageclass.storage.k8s.io "fast" not found`,
+		InvolvedObject: corev1.ObjectReference{Kind: "PersistentVolumeClaim", Name: "dest-pvc", Namespace: ns, UID: types.UID("dest-uid")},
+		LastTimestamp:  metav1.Now(),
+	}
+	existingSC := &storagev1.StorageClass{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        "gp2",
+			Annotations: map[string]string{"storageclass.kubernetes.io/is-default-class": "true"},
+		},
+	}
+
+	c := fake.NewClientBuilder().
+		WithScheme(newTestScheme()).
+		WithRuntimeObjects(pod, destPVC, provisioningEvent, existingSC).
+		Build()
+
+	err := followPodLogsUntilComplete(
+		&rest.Config{Host: "http://127.0.0.1:1"},
+		c, pod.Name, ns, "rclone", logrus.StandardLogger(), destPVC, false)
+	if err == nil {
+		t.Fatal("expected an error from the early provisioning failure, got nil")
+	}
+	got := err.Error()
+
+	// It must be the early provisioning-failure return, not the timeout path.
+	if strings.Contains(got, "timed out waiting for pod") {
+		t.Fatalf("expected early provisioning-failure return, got timeout error: %v", err)
+	}
+	if !strings.Contains(got, "provisioning failed") {
+		t.Fatalf("error should name the provisioning failure, got: %v", err)
+	}
+	// The #997 fix: the diagnostics and remediation hint ride along on the early
+	// return, not only on the timeout.
+	if !strings.Contains(got, `PVC dest-pvc: phase=Pending storageClass="fast"`) {
+		t.Fatalf("error should include PVC startup diagnostics, got: %v", err)
+	}
+	if !strings.Contains(got, "re-run with --dest-storage-class set to one of: gp2 (default)") {
+		t.Fatalf("error should include the storage-class remediation hint, got: %v", err)
 	}
 }
