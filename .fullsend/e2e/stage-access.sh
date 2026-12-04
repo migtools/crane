@@ -35,23 +35,102 @@ for profile in src tgt; do
     exit 1
   fi
 
-  # cluster-admin access on disposable clusters. These minikube profiles exist
-  # only for this job and are discarded when the runner exits. cluster-admin
-  # is used so crane E2E specs can run without hitting Forbidden errors from a
-  # scoped role (specs require exec, scale, CRDs, HPAs, and RBAC object
-  # creation). The runner's minikube admin credentials never leave the runner.
-  # Security trade-off: treat both cluster API endpoints as fully accessible to
-  # the sandbox; right-size the sandbox network policy accordingly.
+  # Scoped ClusterRole for crane E2E: grants what specs need (pods/exec,
+  # scale subresources, CRDs, HPAs, RBAC roles/rolebindings) while excluding
+  # escalation verbs (escalate, bind, impersonate) and direct-host subresources
+  # (pods/attach, pods/portforward, nodes/proxy, services/proxy). These
+  # exclusions reduce the attack surface; they do not eliminate all egress
+  # paths — pods the agent creates can still reach external hosts via Docker NAT.
+  # namespaces get only create/delete (no update/patch) so PSA labels on
+  # existing namespaces cannot be removed by the sandbox identity.
+  # Cluster-wide secrets access is preserved for crane migration semantics
+  # (cross-namespace secret export/import); residual escalation risk via
+  # kube-system SA token reads is documented and accepted on these disposable
+  # clusters, which are discarded when the runner exits.
+  kubectl --context="$profile" apply -f - <<'CLUSTERROLE_EOF'
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: crane-e2e-runner
+rules:
+# namespace lifecycle: create/delete for test namespaces; no update/patch
+# so PSA labels on existing namespaces cannot be removed by this identity.
+- apiGroups: [""]
+  resources: ["namespaces"]
+  verbs: ["get", "list", "watch", "create", "delete"]
+# workload resources: pods/exec added for kubectl exec (mta_806, tier1 specs);
+# pods/attach and pods/portforward intentionally excluded to reduce egress surface.
+- apiGroups: [""]
+  resources: ["pods", "pods/log", "pods/status"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+- apiGroups: [""]
+  resources: ["pods/exec"]
+  verbs: ["create"]
+- apiGroups: [""]
+  resources: ["services", "endpoints", "configmaps", "secrets",
+              "persistentvolumeclaims", "persistentvolumes",
+              "serviceaccounts", "resourcequotas", "limitranges",
+              "replicationcontrollers", "events"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+# nodes: read-only for diagnostics; no write, exec, or proxy subresources.
+- apiGroups: [""]
+  resources: ["nodes"]
+  verbs: ["get", "list", "watch"]
+# apps: scale subresources added for kubectl scale (mta_837 and others).
+- apiGroups: ["apps"]
+  resources: ["deployments", "replicasets", "statefulsets", "daemonsets", "controllerrevisions"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+- apiGroups: ["apps"]
+  resources: ["deployments/scale", "statefulsets/scale", "replicasets/scale"]
+  verbs: ["get", "update", "patch"]
+# autoscaling: required by mta_837.
+- apiGroups: ["autoscaling"]
+  resources: ["horizontalpodautoscalers"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+- apiGroups: ["batch"]
+  resources: ["jobs", "cronjobs"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+- apiGroups: ["storage.k8s.io"]
+  resources: ["storageclasses", "volumeattachments"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["networking.k8s.io"]
+  resources: ["ingresses", "networkpolicies", "ingressclasses"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# rbac: roles/rolebindings for crane migration specs; escalate, bind, and
+# impersonate are intentionally excluded so the API server rejects any attempt
+# to create roles exceeding crane-e2e-runner. Specs requiring escalate/bind
+# (e.g. mta_812) are infrastructure gaps, not product failures.
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# apiextensions: required by mta_869 (CRD creation during migration).
+- apiGroups: ["apiextensions.k8s.io"]
+  resources: ["customresourcedefinitions"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["policy"]
+  resources: ["poddisruptionbudgets"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+CLUSTERROLE_EOF
+
+  # Apply PSA baseline on system namespaces using admin context, before the
+  # sandbox SA is created. crane-e2e-runner lacks namespace update/patch, so
+  # these labels cannot later be removed by the sandbox identity. PSA baseline
+  # blocks privileged/hostPath/hostPID pods but does not prevent reading SA
+  # tokens via pod logs (documented residual risk on these disposable clusters).
+  kubectl --context="$profile" label namespace kube-system \
+    pod-security.kubernetes.io/enforce=baseline --overwrite
+  kubectl --context="$profile" label namespace kube-public \
+    pod-security.kubernetes.io/enforce=baseline --overwrite
+  kubectl --context="$profile" label namespace default \
+    pod-security.kubernetes.io/enforce=baseline --overwrite
+
   kubectl --context="$profile" create namespace "$namespace"
-  # Baseline PSA applied as default hygiene on the agent namespace. The
-  # cluster-admin identity can remove this label, so this is defense-in-depth
-  # rather than a hard boundary.
   kubectl --context="$profile" label namespace "$namespace" \
     pod-security.kubernetes.io/enforce=baseline \
     pod-security.kubernetes.io/warn=restricted
   kubectl --context="$profile" -n "$namespace" create serviceaccount "$account"
   kubectl --context="$profile" create clusterrolebinding fullsend-sandbox-admin \
-    --clusterrole=cluster-admin --serviceaccount="$namespace:$account"
+    --clusterrole=crane-e2e-runner --serviceaccount="$namespace:$account"
   kubectl --context="$profile" -n "$namespace" create configmap access-probe \
     --from-literal="cluster=$profile"
 
@@ -101,7 +180,7 @@ jq '{version: 1,
   landlock: {compatibility: "hard_requirement"},
   process: {run_as_user: "sandbox", run_as_group: "sandbox"},
   network_policies: {minikube: {name: "minikube",
-    binaries: (["/sandbox/workspace/bin/kubectl", "**/crane", "**/tier0.test", "**/tier1.test"]
+    binaries: (["/sandbox/workspace/bin/kubectl", "/tmp/crane", "/tmp/tier0.test", "/tmp/tier1.test"]
       | map({path: .})),
     endpoints: [.clusters[].cluster.server
       | capture("^https://host\\.openshell\\.internal:(?<port>[0-9]+)$")
@@ -114,5 +193,5 @@ jq '{version: 1,
 # commands and the E2E framework (which resolves kubectl via PATH).
 printf '%s\n' \
   'export KUBECONFIG=/sandbox/workspace/minikube-kubeconfig.json' \
-  'export CRANE_E2E_ACCESS=minikube-cluster-admin' \
+  'export CRANE_E2E_ACCESS=minikube-scoped' \
   'export PATH=/sandbox/workspace/bin:$PATH' > "$work/minikube.env"

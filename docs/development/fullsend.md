@@ -67,8 +67,9 @@ the issue. Add the `e2e-minikube` label, then have a user with write
 permission or higher comment `/fs-code` on the issue.
 
 The code job then starts disposable `src` and `tgt` minikube profiles on its
-runner. The agent gets cluster-admin access to both APIs for about 50
-minutes. The PR test plan should list the tested commit, the exact focused
+runner. The agent gets scoped access (the `crane-e2e-runner` ClusterRole) to
+both APIs for about 50 minutes. The PR test plan should list the tested
+commit, the exact focused
 command, and the Ginkgo pass and fail counts. A successful job or an empty spec
 selection does not show that the live test passed. The existing PR E2E checks
 remain the merge gate.

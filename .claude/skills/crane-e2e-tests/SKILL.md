@@ -139,10 +139,10 @@ absent. CI intended to cover it must supply that dependency and select the spec.
 
 A writer's `/fs-code` comment on an issue labeled `e2e-minikube` starts
 disposable `src` and `tgt` minikube profiles in the coder job. The sandbox
-then has `CRANE_E2E_ACCESS=minikube-cluster-admin`, a `KUBECONFIG` with `src`
-and `tgt` contexts, and `kubectl` in `/sandbox/workspace/bin`. Each context
-holds a cluster-admin token, valid for about 50 minutes from job setup.
-Check both APIs early, before editing:
+then has `CRANE_E2E_ACCESS=minikube-scoped`, a `KUBECONFIG` with `src` and
+`tgt` contexts, and `kubectl` in `/sandbox/workspace/bin`. Each context holds
+a scoped token (bound to the `crane-e2e-runner` ClusterRole), valid for about
+50 minutes from job setup. Check both APIs early, before editing:
 
 ```bash
 kubectl --context=src -n fullsend-e2e --request-timeout=15s get configmap access-probe -o jsonpath='{.data.cluster}{"\n"}'
@@ -156,22 +156,28 @@ prove that a resource is absent. Do not print the kubeconfig or its tokens.
 - Always pass `--context=src` or `--context=tgt`. Leave `fullsend-e2e` to the
   workflow's identities and probes. Create fixtures in fresh namespaces and
   delete them before you finish, so later iterations start clean.
-- The sandbox policy allows only `/sandbox/workspace/bin/kubectl` and
-  executables named `crane`, `tier0.test`, or `tier1.test` to reach the APIs.
-  Keep those basenames for the binaries you build.
+- The sandbox policy allows only `/sandbox/workspace/bin/kubectl`, `/tmp/crane`,
+  `/tmp/tier0.test`, and `/tmp/tier1.test` to reach the APIs. Build the binaries
+  to those exact paths before running specs (see the command below).
 - `k8sdeploy`, plugins, cloud storage, and separate non-admin contexts are not
-  provisioned. Live sandbox runs always use `--run-as=admin` (see the command
-  below), which maps non-admin scenario fields to the admin contexts. Only
-  specs that require real RBAC separation between admin and non-admin identities
-  cannot be covered. Report any such scenario.
+  provisioned. The `k8sdeploy` binary is required by most tier0 and tier1
+  migration specs that call `PrepareSourceApp` / `srcApp.Deploy()`
+  (framework/app.go lines 40–51); since it is absent and not on the network
+  policy allowlist, failures during app setup are infrastructure limitations,
+  not test failures. Live sandbox runs always use `--run-as=admin` (see the
+  command below), which maps non-admin scenario fields to the admin contexts.
+  Specs that require real RBAC separation between admin and non-admin identities,
+  or that need `bind` / `escalate` verbs (e.g. mta_812), are also infrastructure
+  gaps. Report all such limitations.
 
-Build the candidate checkout and run the focused spec without a separate
-Ginkgo CLI. Set the tier package, focus, and flags for the actual spec. Omit
-`--target-context` for a source-only spec:
+Build the candidate checkout, compile the test binary to its exact allowlisted
+path, then run the focused spec. Set the tier package, focus, and flags for
+the actual spec. Omit `--target-context` for a source-only spec:
 
 ```bash
 go build -o /tmp/crane .
-go test -count=1 -v ./e2e-tests/tests/tier0 -run '^TestE2E$' -args \
+go test -c ./e2e-tests/tests/tier0 -o /tmp/tier0.test
+/tmp/tier0.test -test.v -test.run '^TestE2E$' \
   --ginkgo.focus='<unique spec description>' --ginkgo.fail-on-empty \
   --crane-bin=/tmp/crane --source-context=src --target-context=tgt \
   --run-as=admin --verbose-logs

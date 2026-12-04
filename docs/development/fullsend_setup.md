@@ -217,10 +217,11 @@ The script installs checksum-verified minikube v1.39.0 and kubectl v1.37.0.
 It then runs `make setup-minikube-same-network` from the trusted workflow
 checkout. Each profile gets 2 CPUs, 4096 MB of memory, and Kubernetes
 v1.37.0, without OLM or extra users.
-`.fullsend/e2e/stage-access.sh` then creates the `fullsend-sandbox` service
-account in the `fullsend-e2e` namespace of each cluster and binds it to
-`cluster-admin`. It requests a 50-minute token for each cluster and writes
-these files to `$RUNNER_TEMP/crane-e2e`:
+`.fullsend/e2e/stage-access.sh` then creates the `crane-e2e-runner` ClusterRole
+and the `fullsend-sandbox` service account in the `fullsend-e2e` namespace of
+each cluster, and binds the account to that ClusterRole. It requests a
+50-minute token for each cluster and writes these files to
+`$RUNNER_TEMP/crane-e2e`:
 
 - a kubeconfig whose `src` and `tgt` servers are
   `https://host.openshell.internal:<port>`, with the embedded cluster CA and
@@ -235,8 +236,8 @@ are checked from the runner before the sandbox starts.
 The generated policy replaces the runner's copy of `.fullsend/e2e/policy.yaml`.
 It keeps the fleet filesystem and process settings and sets Landlock to
 `hard_requirement`. It allows TCP passthrough only to the two API ports, and
-only for `/sandbox/workspace/bin/kubectl` and executables named `crane`,
-`tier0.test`, or `tier1.test`. Provider profiles still supply GitHub, inference,
+only for `/sandbox/workspace/bin/kubectl`, `/tmp/crane`, `/tmp/tier0.test`,
+and `/tmp/tier1.test`. Provider profiles still supply GitHub, inference,
 and package-registry access. Clusters and tokens end with the job. Tokens can
 expire before a long run or its validation retry finishes.
 
