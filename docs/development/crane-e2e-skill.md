@@ -14,6 +14,7 @@ It covers:
 - resource lifecycle assertions
 - CI workflow integration
 - local and cluster-backed verification
+- live minikube runs from a Fullsend sandbox on `e2e-minikube` issues
 - distinguishing executed scenarios from skipped or unselected specs
 
 ## Getting the skill
