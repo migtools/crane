@@ -828,6 +828,9 @@ func TestStorageClassHintListForbidden(t *testing.T) {
 		if !strings.Contains(got, "confirm it's the right PVC") {
 			t.Errorf("hint %q should keep the identity caution for the destination PVC", got)
 		}
+		if !strings.Contains(got, "only if it is missing") {
+			t.Errorf("hint %q should gate PVC remediation on first confirming the class is missing", got)
+		}
 	})
 
 	t.Run("download-only destination PVC avoids --dest-storage-class", func(t *testing.T) {
@@ -848,6 +851,9 @@ func TestStorageClassHintListForbidden(t *testing.T) {
 		}
 		if !strings.Contains(got, "couldn't list storage classes to confirm") {
 			t.Errorf("hint %q should flag that the class could not be verified", got)
+		}
+		if !strings.Contains(got, "only if it is missing") {
+			t.Errorf("hint %q should gate PVC recreation on first confirming the class is missing", got)
 		}
 	})
 

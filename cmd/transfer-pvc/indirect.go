@@ -1037,9 +1037,10 @@ func storageClassHint(ctx context.Context, c client.Client, pvcs map[string]*cor
 // storageClassHintWithoutList builds guidance when the storage classes can't be
 // listed (typically a namespace-scoped caller without cluster-scoped list
 // permission). Without the list it can neither confirm the requested class is
-// missing nor name alternatives, so it flags the class as unverifiable and still
-// points at the right fix per mode. requested maps each still-unbound PVC name to
-// the non-empty class it requests.
+// missing nor name alternatives, so it flags the class as unverifiable and, for
+// the destination PVC, gates the destructive recovery (recreating or replacing
+// the PVC) on the caller first confirming the class is actually missing. requested
+// maps each still-unbound PVC name to the non-empty class it requests.
 func storageClassHintWithoutList(requested map[string]string, destPVCName string, downloadOnly bool) string {
 	names := make([]string, 0, len(requested))
 	for name := range requested {
@@ -1054,10 +1055,10 @@ func storageClassHintWithoutList(requested map[string]string, destPVCName string
 		class := fmt.Sprintf("%q", requested[name])
 		switch {
 		case name == destPVCName && downloadOnly:
-			hints = append(hints, fmt.Sprintf("destination PVC %q requests storage class %s%s; in --download-only mode crane doesn't create the destination PVC, so --dest-storage-class won't help; it reuses the pre-created PVC — recreate it from its manifest with a valid class (make sure you delete the broken destination PVC, not another one)",
+			hints = append(hints, fmt.Sprintf("destination PVC %q requests storage class %s%s; in --download-only mode crane doesn't create the destination PVC, so --dest-storage-class won't help; it reuses the pre-created PVC — first confirm whether that class exists, and only if it is missing recreate it from its manifest with a valid class (make sure you delete the broken destination PVC, not another one)",
 				name, class, unverifiable))
 		case name == destPVCName:
-			hints = append(hints, fmt.Sprintf("destination PVC %q requests storage class %s%s; for a full indirect transfer, re-run with --dest-storage-class set to an existing class%s",
+			hints = append(hints, fmt.Sprintf("destination PVC %q requests storage class %s%s; for a full indirect transfer, first confirm whether that class exists, and only if it is missing re-run with --dest-storage-class set to an existing class%s",
 				name, class, unverifiable, destRemediation))
 		default:
 			hints = append(hints, fmt.Sprintf("PVC %q requests storage class %s%s",
