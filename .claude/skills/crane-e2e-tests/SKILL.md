@@ -141,8 +141,8 @@ A writer's `/fs-code` comment on an issue labeled `e2e-minikube` starts
 disposable `src` and `tgt` minikube profiles in the coder job. The sandbox
 then has `CRANE_E2E_ACCESS=minikube-cluster-admin`, a `KUBECONFIG` with `src`
 and `tgt` contexts, and `kubectl` in `/sandbox/workspace/bin`. Each context
-holds a scoped token (bound to the `crane-e2e-runner` ClusterRole), valid for
-about 50 minutes from job setup. Check both APIs early, before editing:
+holds a cluster-admin token, valid for about 50 minutes from job setup.
+Check both APIs early, before editing:
 
 ```bash
 kubectl --context=src -n fullsend-e2e --request-timeout=15s get configmap access-probe -o jsonpath='{.data.cluster}{"\n"}'

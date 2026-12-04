@@ -35,74 +35,23 @@ for profile in src tgt; do
     exit 1
   fi
 
-  # Least-privilege E2E mode: a custom ClusterRole scoped to what crane E2E
-  # specs need. Excludes RBAC escalation verbs (escalate, bind, impersonate),
-  # container exec/attach/portforward, and node/service proxy subresources to
-  # prevent the sandbox from using the cluster API as a general-egress channel
-  # or escalating to cluster-admin. Pod Security Admission baseline is enforced
-  # on the agent namespace to block privileged/hostPath/hostPID pods.
-  kubectl --context="$profile" apply -f - <<'CLUSTERROLE_EOF'
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: crane-e2e-runner
-rules:
-- apiGroups: [""]
-  resources:
-  - namespaces
-  - pods
-  - pods/log
-  - pods/status
-  - services
-  - endpoints
-  - configmaps
-  - secrets
-  - persistentvolumeclaims
-  - persistentvolumes
-  - serviceaccounts
-  - resourcequotas
-  - limitranges
-  - replicationcontrollers
-  - nodes
-  - events
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
-- apiGroups: ["apps"]
-  resources:
-  - deployments
-  - replicasets
-  - statefulsets
-  - daemonsets
-  - controllerrevisions
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
-- apiGroups: ["batch"]
-  resources: ["jobs", "cronjobs"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
-- apiGroups: ["storage.k8s.io"]
-  resources: ["storageclasses", "volumeattachments"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-- apiGroups: ["networking.k8s.io"]
-  resources: ["ingresses", "networkpolicies", "ingressclasses"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-- apiGroups: ["rbac.authorization.k8s.io"]
-  resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-  # bind and escalate verbs are intentionally omitted to prevent privilege
-  # escalation; impersonate is omitted on all resources.
-- apiGroups: ["policy"]
-  resources: ["poddisruptionbudgets"]
-  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-# Intentionally excluded: pods/exec, pods/attach, pods/portforward (exec escape),
-# nodes/proxy, services/proxy (port-forward bypass and general egress channel).
-CLUSTERROLE_EOF
+  # cluster-admin access on disposable clusters. These minikube profiles exist
+  # only for this job and are discarded when the runner exits. cluster-admin
+  # is used so crane E2E specs can run without hitting Forbidden errors from a
+  # scoped role (specs require exec, scale, CRDs, HPAs, and RBAC object
+  # creation). The runner's minikube admin credentials never leave the runner.
+  # Security trade-off: treat both cluster API endpoints as fully accessible to
+  # the sandbox; right-size the sandbox network policy accordingly.
   kubectl --context="$profile" create namespace "$namespace"
-  # Enforce baseline PSA on the agent namespace: blocks privileged/hostPath/
-  # hostPID pods regardless of the pod spec submitted.
+  # Baseline PSA applied as default hygiene on the agent namespace. The
+  # cluster-admin identity can remove this label, so this is defense-in-depth
+  # rather than a hard boundary.
   kubectl --context="$profile" label namespace "$namespace" \
     pod-security.kubernetes.io/enforce=baseline \
     pod-security.kubernetes.io/warn=restricted
   kubectl --context="$profile" -n "$namespace" create serviceaccount "$account"
   kubectl --context="$profile" create clusterrolebinding fullsend-sandbox-admin \
-    --clusterrole=crane-e2e-runner --serviceaccount="$namespace:$account"
+    --clusterrole=cluster-admin --serviceaccount="$namespace:$account"
   kubectl --context="$profile" -n "$namespace" create configmap access-probe \
     --from-literal="cluster=$profile"
 
@@ -125,7 +74,7 @@ jq -s '{apiVersion: "v1", kind: "Config", preferences: {},
   "current-context": "src"}' "$work/src.json" "$work/tgt.json" > "$work/kubeconfig.json"
 rm -- "$work/src.json" "$work/tgt.json"
 
-# Prove the scoped identities and TLS settings work from the runner before
+# Prove the staged identities and TLS settings work from the runner before
 # the sandbox starts, separating cluster setup errors from sandbox networking.
 for profile in src tgt; do
   server=$(kubectl --kubeconfig="$work/kubeconfig.json" --context="$profile" config view --minify \
@@ -141,6 +90,8 @@ done
 
 # Keep filesystem and process settings in sync with policy.yaml. TCP
 # passthrough leaves TLS verification between the client and each API server.
+# The binary allowlist routes traffic from those processes to the API
+# endpoints; it is a routing hint, not an access-restriction boundary.
 # OpenShell must refuse to start this sandbox if Landlock cannot enforce
 # the filesystem rules.
 jq '{version: 1,
