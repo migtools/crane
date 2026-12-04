@@ -141,8 +141,8 @@ A writer's `/fs-code` comment on an issue labeled `e2e-minikube` starts
 disposable `src` and `tgt` minikube profiles in the coder job. The sandbox
 then has `CRANE_E2E_ACCESS=minikube-cluster-admin`, a `KUBECONFIG` with `src`
 and `tgt` contexts, and `kubectl` in `/sandbox/workspace/bin`. Each context
-holds a separate cluster-admin token, valid for about 50 minutes from job
-setup. Check both APIs early, before editing:
+holds a scoped token (bound to the `crane-e2e-runner` ClusterRole), valid for
+about 50 minutes from job setup. Check both APIs early, before editing:
 
 ```bash
 kubectl --context=src -n fullsend-e2e --request-timeout=15s get configmap access-probe -o jsonpath='{.data.cluster}{"\n"}'
@@ -159,10 +159,11 @@ prove that a resource is absent. Do not print the kubeconfig or its tokens.
 - The sandbox policy allows only `/sandbox/workspace/bin/kubectl` and
   executables named `crane`, `tier0.test`, or `tier1.test` to reach the APIs.
   Keep those basenames for the binaries you build.
-- `k8sdeploy`, plugins, cloud storage, and non-admin contexts are not
-  provisioned. The admin contexts do not substitute for the separate non-admin
-  identities in RBAC scenarios. Report any scenario these gaps prevent you
-  from running.
+- `k8sdeploy`, plugins, cloud storage, and separate non-admin contexts are not
+  provisioned. Live sandbox runs always use `--run-as=admin` (see the command
+  below), which maps non-admin scenario fields to the admin contexts. Only
+  specs that require real RBAC separation between admin and non-admin identities
+  cannot be covered. Report any such scenario.
 
 Build the candidate checkout and run the focused spec without a separate
 Ginkgo CLI. Set the tier package, focus, and flags for the actual spec. Omit
@@ -172,7 +173,8 @@ Ginkgo CLI. Set the tier package, focus, and flags for the actual spec. Omit
 go build -o /tmp/crane .
 go test -count=1 -v ./e2e-tests/tests/tier0 -run '^TestE2E$' -args \
   --ginkgo.focus='<unique spec description>' --ginkgo.fail-on-empty \
-  --crane-bin=/tmp/crane --source-context=src --target-context=tgt --verbose-logs
+  --crane-bin=/tmp/crane --source-context=src --target-context=tgt \
+  --run-as=admin --verbose-logs
 ```
 
 In the `## Test plan` of `pr_body`, record the tested commit, the exact
