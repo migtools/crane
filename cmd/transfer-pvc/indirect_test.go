@@ -7,6 +7,7 @@ import (
 	"crypto/cipher"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
@@ -15,8 +16,10 @@ import (
 	"github.com/sirupsen/logrus"
 	corev1 "k8s.io/api/core/v1"
 	storagev1 "k8s.io/api/storage/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -652,7 +655,7 @@ func TestPodStartupDiagnostics(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			c := fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(tt.objs...).Build()
+			c := withEventFieldIndexes(fake.NewClientBuilder().WithScheme(scheme).WithRuntimeObjects(tt.objs...)).Build()
 			got := podStartupDiagnostics(c, tt.podName, "test-ns", "rclone", tt.destPVC, tt.downloadOnly, logrus.StandardLogger())
 			if tt.wantEmpty {
 				if got != "" {
@@ -753,6 +756,133 @@ func TestStorageClassHintRole(t *testing.T) {
 		}
 		if strings.Contains(got, "confirm it's the right PVC") {
 			t.Errorf("hint %q must not attach the destination remediation to a source PVC", got)
+		}
+	})
+}
+
+// withEventFieldIndexes registers the involvedObject.uid and involvedObject.name
+// field indexes on a fake client builder. The fake client only honors a field
+// selector when an index for that field is registered, so these mirror the
+// server-side field selectors warningEvents relies on against a real API server.
+func withEventFieldIndexes(b *fake.ClientBuilder) *fake.ClientBuilder {
+	return b.
+		WithIndex(&corev1.Event{}, "involvedObject.uid", func(o client.Object) []string {
+			return []string{string(o.(*corev1.Event).InvolvedObject.UID)}
+		}).
+		WithIndex(&corev1.Event{}, "involvedObject.name", func(o client.Object) []string {
+			return []string{o.(*corev1.Event).InvolvedObject.Name}
+		})
+}
+
+// forbidListClient wraps a fake client so every StorageClassList List is rejected,
+// mimicking a namespace-scoped caller that lacks cluster-scoped list permission.
+func forbidListClient(objs ...runtime.Object) client.Client {
+	return fake.NewClientBuilder().
+		WithScheme(newTestScheme()).
+		WithRuntimeObjects(objs...).
+		WithInterceptorFuncs(interceptor.Funcs{
+			List: func(ctx context.Context, cl client.WithWatch, list client.ObjectList, opts ...client.ListOption) error {
+				if _, ok := list.(*storagev1.StorageClassList); ok {
+					return apierrors.NewForbidden(
+						schema.GroupResource{Group: "storage.k8s.io", Resource: "storageclasses"},
+						"", fmt.Errorf("cannot list storage classes"))
+				}
+				return cl.List(ctx, list, opts...)
+			},
+		}).
+		Build()
+}
+
+// TestStorageClassHintListForbidden covers the path where the storage classes
+// cannot be listed: the hint must stay actionable (not empty) and must not claim a
+// definite missing class or name alternatives it couldn't read.
+func TestStorageClassHintListForbidden(t *testing.T) {
+	missing := "nope"
+	pvc := func(name string) *corev1.PersistentVolumeClaim {
+		return &corev1.PersistentVolumeClaim{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "test-ns"},
+			Spec:       corev1.PersistentVolumeClaimSpec{StorageClassName: &missing},
+			Status:     corev1.PersistentVolumeClaimStatus{Phase: corev1.ClaimPending},
+		}
+	}
+
+	t.Run("destination PVC still gets --dest-storage-class guidance", func(t *testing.T) {
+		c := forbidListClient()
+		pvcs := map[string]*corev1.PersistentVolumeClaim{"dest-pvc": pvc("dest-pvc")}
+		got := storageClassHint(context.Background(), c, pvcs, "dest-pvc", false, logrus.StandardLogger())
+		if got == "" {
+			t.Fatal("hint must not be empty when storage classes cannot be listed")
+		}
+		if !strings.Contains(got, `destination PVC "dest-pvc"`) {
+			t.Errorf("hint %q should name the destination PVC", got)
+		}
+		if !strings.Contains(got, "--dest-storage-class") {
+			t.Errorf("hint %q should still suggest --dest-storage-class", got)
+		}
+		if !strings.Contains(got, "couldn't list storage classes to confirm") {
+			t.Errorf("hint %q should flag that the class could not be verified", got)
+		}
+		if strings.Contains(got, "which does not exist") {
+			t.Errorf("hint %q must not claim the class is definitely missing without a listing", got)
+		}
+		if !strings.Contains(got, "confirm it's the right PVC") {
+			t.Errorf("hint %q should keep the identity caution for the destination PVC", got)
+		}
+		if !strings.Contains(got, "only if it is missing") {
+			t.Errorf("hint %q should gate PVC remediation on first confirming the class is missing", got)
+		}
+	})
+
+	t.Run("download-only destination PVC avoids --dest-storage-class", func(t *testing.T) {
+		c := forbidListClient()
+		pvcs := map[string]*corev1.PersistentVolumeClaim{"dest-pvc": pvc("dest-pvc")}
+		got := storageClassHint(context.Background(), c, pvcs, "dest-pvc", true, logrus.StandardLogger())
+		if got == "" {
+			t.Fatal("hint must not be empty when storage classes cannot be listed")
+		}
+		if strings.Contains(got, "re-run with --dest-storage-class") {
+			t.Errorf("hint %q must not suggest re-running with --dest-storage-class in --download-only mode", got)
+		}
+		if !strings.Contains(got, "--dest-storage-class won't help") {
+			t.Errorf("hint %q should explain --dest-storage-class won't help in --download-only mode", got)
+		}
+		if !strings.Contains(got, "recreate it from its manifest") {
+			t.Errorf("hint %q should tell the user to recreate the PVC from its manifest", got)
+		}
+		if !strings.Contains(got, "couldn't list storage classes to confirm") {
+			t.Errorf("hint %q should flag that the class could not be verified", got)
+		}
+		if !strings.Contains(got, "only if it is missing") {
+			t.Errorf("hint %q should gate PVC recreation on first confirming the class is missing", got)
+		}
+	})
+
+	t.Run("source PVC is identified without destination-only guidance", func(t *testing.T) {
+		c := forbidListClient()
+		pvcs := map[string]*corev1.PersistentVolumeClaim{"src-pvc": pvc("src-pvc")}
+		got := storageClassHint(context.Background(), c, pvcs, "", false, logrus.StandardLogger())
+		if got == "" {
+			t.Fatal("hint must not be empty when storage classes cannot be listed")
+		}
+		if !strings.Contains(got, `PVC "src-pvc"`) {
+			t.Errorf("hint %q should name the source PVC", got)
+		}
+		if strings.Contains(got, "--dest-storage-class") {
+			t.Errorf("hint %q must not suggest --dest-storage-class for a source PVC", got)
+		}
+		if strings.Contains(got, "confirm it's the right PVC") {
+			t.Errorf("hint %q must not attach the destination remediation to a source PVC", got)
+		}
+	})
+
+	t.Run("bound PVC yields no hint even when listing is forbidden", func(t *testing.T) {
+		c := forbidListClient()
+		bound := pvc("dest-pvc")
+		bound.Status.Phase = corev1.ClaimBound
+		pvcs := map[string]*corev1.PersistentVolumeClaim{"dest-pvc": bound}
+		got := storageClassHint(context.Background(), c, pvcs, "dest-pvc", false, logrus.StandardLogger())
+		if got != "" {
+			t.Errorf("hint %q should be empty for a bound PVC", got)
 		}
 	})
 }
@@ -962,7 +1092,7 @@ func TestWarningEvents(t *testing.T) {
 	pvcUIDlessEvt := evt("pvc-uidless", corev1.ObjectReference{Kind: "PersistentVolumeClaim", Name: "dest-pvc", Namespace: ns}, "ProvisioningFailed")
 
 	objs := []runtime.Object{currentPodEvt, stalePodEvt, uidlessPodEvt, normalEvt, pvcUIDlessEvt}
-	c := fake.NewClientBuilder().WithScheme(newTestScheme()).WithRuntimeObjects(objs...).Build()
+	c := withEventFieldIndexes(fake.NewClientBuilder().WithScheme(newTestScheme()).WithRuntimeObjects(objs...)).Build()
 	pvcs := map[string]*corev1.PersistentVolumeClaim{"dest-pvc": pvc}
 
 	got := warningEvents(context.Background(), c, ns, podName, podUID, pvcs, logrus.StandardLogger())
@@ -1145,9 +1275,9 @@ func TestEarlyProvisioningFailureCarriesDiagnostics(t *testing.T) {
 		},
 	}
 
-	c := fake.NewClientBuilder().
+	c := withEventFieldIndexes(fake.NewClientBuilder().
 		WithScheme(newTestScheme()).
-		WithRuntimeObjects(pod, destPVC, provisioningEvent, existingSC).
+		WithRuntimeObjects(pod, destPVC, provisioningEvent, existingSC)).
 		Build()
 
 	err := followPodLogsUntilComplete(
