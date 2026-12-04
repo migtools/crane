@@ -36,24 +36,35 @@ for profile in src tgt; do
   fi
 
   # Scoped ClusterRole for crane E2E: grants what specs need (pods/exec,
-  # scale subresources, CRDs, HPAs, RBAC roles/rolebindings) while excluding
-  # escalation verbs (escalate, bind, impersonate) and direct-host subresources
-  # (nodes/proxy, services/proxy). namespaces get only create/delete (no
-  # update/patch) so PSA labels on existing namespaces cannot be removed by
-  # the sandbox identity. Three ValidatingAdmissionPolicies (applied below,
-  # using admin context, before the sandbox SA token is issued) enforce
-  # cluster-level security invariants that RBAC alone cannot express:
+  # scale subresources, CRDs, HPAs, namespaced RBAC) while excluding
+  # escalation verbs (escalate, bind, impersonate), direct-host subresources
+  # (nodes/proxy, services/proxy), PersistentVolume write (removed to block
+  # hostPath PV attacks), and ClusterRole/ClusterRoleBinding write (removed
+  # to prevent binding a second identity to crane-e2e-runner, which would
+  # bypass VAPs that match on the sandbox SA username).
+  # namespaces get only create/delete (no update/patch) so PSA labels on
+  # existing namespaces cannot be removed by the sandbox identity.
+  # Four ValidatingAdmissionPolicies (applied below, using admin context,
+  # before the sandbox SA token is issued) enforce cluster-level security
+  # invariants that RBAC alone cannot express:
   # 1. The sandbox SA cannot exec/attach/portforward into pods in kube-system,
   #    kube-public, or default, closing the kube-proxy exec escape path.
-  # 2. The sandbox SA cannot create privileged, hostPID, hostNetwork, hostIPC,
-  #    or hostPath pods in any namespace (including unlabeled new namespaces).
+  # 2. No requestor (including system controllers) can create privileged,
+  #    hostPID, hostNetwork, hostIPC, or hostPath pods cluster-wide. This
+  #    policy has no identity matchCondition so controller-created pods from
+  #    sandbox-owned Deployments, Jobs, etc. are also blocked.
   # 3. The sandbox SA cannot create kubernetes.io/service-account-token Secrets
   #    or pods with non-default serviceAccountName in system namespaces,
-  #    blocking the SA-token-harvesting escalation path.
-  # Cluster-wide secrets access is preserved for crane migration semantics
-  # (cross-namespace secret export/import). Docker NAT residual: a default-deny
-  # egress NetworkPolicy (applied below in fullsend-e2e) blocks external egress
-  # from test pods when the cluster CNI enforces NetworkPolicy egress rules.
+  #    blocking direct SA-token-harvesting escalation.
+  # 4. The sandbox SA cannot create workload resources (Deployments, Jobs,
+  #    DaemonSets, StatefulSets, CronJobs) in system namespaces, preventing
+  #    indirect controller-managed pod creation that could expose privileged
+  #    SA tokens via pod logs.
+  # Cluster-wide secrets access is preserved for crane migration semantics.
+  # Docker NAT residual: pods created by the sandbox in test namespaces have
+  # unrestricted outbound access via the minikube Docker NAT; minikube's
+  # default Docker driver does not use a CNI that enforces NetworkPolicy
+  # egress. This risk is accepted on these disposable single-job clusters.
   kubectl --context="$profile" apply -f - <<'CLUSTERROLE_EOF'
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -75,10 +86,15 @@ rules:
   verbs: ["create"]
 - apiGroups: [""]
   resources: ["services", "endpoints", "configmaps", "secrets",
-              "persistentvolumeclaims", "persistentvolumes",
+              "persistentvolumeclaims",
               "serviceaccounts", "resourcequotas", "limitranges",
               "replicationcontrollers", "events", "podtemplates"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete", "deletecollection"]
+# persistentvolumes: read-only to prevent hostPath PV creation that could
+# mount the host filesystem into a sandbox pod.
+- apiGroups: [""]
+  resources: ["persistentvolumes"]
+  verbs: ["get", "list", "watch"]
 # nodes: read-only for diagnostics; no write, exec, or proxy subresources.
 - apiGroups: [""]
   resources: ["nodes"]
@@ -108,8 +124,15 @@ rules:
 # to create roles exceeding crane-e2e-runner. Specs requiring escalate/bind
 # (e.g. mta_812) are infrastructure gaps, not product failures.
 - apiGroups: ["rbac.authorization.k8s.io"]
-  resources: ["roles", "rolebindings", "clusterroles", "clusterrolebindings"]
+  resources: ["roles", "rolebindings"]
   verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+# clusterroles/clusterrolebindings: read-only. Write access would allow the
+# sandbox to bind a second identity to crane-e2e-runner, circumventing VAPs
+# that match only on the sandbox SA username. Specs requiring ClusterRole
+# creation during migration are infrastructure gaps, not product failures.
+- apiGroups: ["rbac.authorization.k8s.io"]
+  resources: ["clusterroles", "clusterrolebindings"]
+  verbs: ["get", "list", "watch"]
 # apiextensions: required by mta_869 (CRD creation during migration).
 - apiGroups: ["apiextensions.k8s.io"]
   resources: ["customresourcedefinitions"]
@@ -183,9 +206,11 @@ spec:
         operator: In
         values: ["kube-system", "kube-public", "default"]
 ---
-# VAP 2: Block privileged/hostPath/hostPID/hostNetwork/hostIPC pods by sandbox SA.
-# Applies cluster-wide (no namespaceSelector) so new unlabeled namespaces
-# are covered without relying on PSA namespace labels alone.
+# VAP 2: Block privileged/hostPath/hostPID/hostNetwork/hostIPC pods cluster-wide.
+# No identity matchCondition: applies to all requestors including system
+# controllers, so controller-created pods from sandbox-owned Deployments,
+# Jobs, DaemonSets, etc. are also blocked regardless of which namespace
+# the sandbox creates them in.
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -198,11 +223,6 @@ spec:
       apiVersions: ["v1"]
       operations: ["CREATE", "UPDATE"]
       resources: ["pods"]
-  matchConditions:
-  - name: is-sandbox-identity
-    expression: >
-      request.userInfo.username ==
-      "system:serviceaccount:fullsend-e2e:fullsend-sandbox"
   validations:
   - expression: "!has(object.spec.hostPID) || !object.spec.hostPID"
     message: "hostPID is not allowed for sandbox-created pods"
@@ -316,13 +336,62 @@ spec:
       - key: kubernetes.io/metadata.name
         operator: In
         values: ["kube-system", "kube-public", "default"]
+---
+# VAP 4: Block sandbox SA workload CREATE in system namespaces.
+# A sandbox-owned Deployment or Job in kube-system causes the controller to
+# create a pod that inherits a privileged namespace SA, exposing its token
+# via pods/log. The namespaceSelector limits enforcement to system namespaces;
+# the matchCondition targets the sandbox SA only so system controllers are
+# unaffected. VAP 2 (no matchCondition) further blocks privileged pods from
+# any such controller-created workload.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: fullsend-sandbox-deny-sys-ns-workloads
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+    - apiGroups: ["apps"]
+      apiVersions: ["v1"]
+      operations: ["CREATE"]
+      resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    - apiGroups: ["batch"]
+      apiVersions: ["v1"]
+      operations: ["CREATE"]
+      resources: ["jobs", "cronjobs"]
+  matchConditions:
+  - name: is-sandbox-identity
+    expression: >
+      request.userInfo.username ==
+      "system:serviceaccount:fullsend-e2e:fullsend-sandbox"
+  validations:
+  - expression: "false"
+    message: >
+      fullsend-sandbox may not create workload resources in system namespaces;
+      use test-specific namespaces for all workloads.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: fullsend-sandbox-deny-sys-ns-workloads-binding
+spec:
+  policyName: fullsend-sandbox-deny-sys-ns-workloads
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+      - key: kubernetes.io/metadata.name
+        operator: In
+        values: ["kube-system", "kube-public", "default"]
 VAP_EOF
 
   # Apply PSA baseline on system namespaces using admin context, before the
   # sandbox SA is created. crane-e2e-runner lacks namespace update/patch, so
-  # these labels cannot later be removed by the sandbox identity. Combined
-  # with the ValidatingAdmissionPolicies applied above, this enforces PSA
-  # baseline semantics cluster-wide, covering new namespaces the sandbox creates.
+  # these labels cannot later be removed by the sandbox identity. These labels
+  # provide defense-in-depth for system namespaces; VAP 2 (no matchCondition)
+  # blocks privileged pods cluster-wide for all requestors, covering new
+  # namespaces the sandbox creates as well.
   kubectl --context="$profile" label namespace kube-system \
     pod-security.kubernetes.io/enforce=baseline --overwrite
   kubectl --context="$profile" label namespace kube-public \
@@ -335,11 +404,12 @@ VAP_EOF
     pod-security.kubernetes.io/enforce=baseline \
     pod-security.kubernetes.io/warn=restricted
 
-  # Apply default-deny egress NetworkPolicy in test namespace to block pods
-  # from exfiltrating data to external internet via Docker NAT. Enforcement
-  # requires a CNI plugin that supports NetworkPolicy egress (kindnet, Calico,
-  # or Cilium). Allows egress to private RFC1918 ranges (covering cluster pod
-  # and service CIDRs) and kube-dns only; public internet egress is denied.
+  # Apply a default-deny egress NetworkPolicy in the fullsend-e2e namespace.
+  # This policy is a no-op without a CNI that enforces NetworkPolicy egress;
+  # minikube's default Docker driver does not use such a CNI. Docker NAT
+  # residual egress from pods is an accepted risk on these disposable clusters.
+  # This policy covers only fullsend-e2e; pods in test-specific namespaces
+  # created by the sandbox are not covered (see accepted-risk note above).
   kubectl --context="$profile" -n "$namespace" apply -f - <<'NETPOL_EOF'
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

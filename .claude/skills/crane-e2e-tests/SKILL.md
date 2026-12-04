@@ -163,12 +163,15 @@ prove that a resource is absent. Do not print the kubeconfig or its tokens.
   provisioned. The `k8sdeploy` binary is required by most tier0 and tier1
   migration specs that call `PrepareSourceApp` / `srcApp.Deploy()`
   (framework/app.go lines 40–51); since it is absent and not on the network
-  policy allowlist, failures during app setup are infrastructure limitations,
-  not test failures. Live sandbox runs always use `--run-as=admin` (see the
-  command below), which maps non-admin scenario fields to the admin contexts.
-  Specs that require real RBAC separation between admin and non-admin identities,
-  or that need `bind` / `escalate` verbs (e.g. mta_812), are also infrastructure
-  gaps. Report all such limitations.
+  policy allowlist, failures attributable to `k8sdeploy` binary resolution
+  (e.g., `exec: "k8sdeploy": executable file not found in $PATH`) are
+  infrastructure limitations, not test failures. Any migration-step failure
+  that occurs after `PrepareSourceApp` returns without a k8sdeploy error is a
+  test failure and must be reported as such. Live sandbox runs always use
+  `--run-as=admin` (see the command below), which maps non-admin scenario
+  fields to the admin contexts. Specs that require real RBAC separation between
+  admin and non-admin identities, or that need `bind` / `escalate` verbs
+  (e.g. mta_812), are also infrastructure gaps. Report all such limitations.
 
 Build the candidate checkout, compile the test binary to its exact allowlisted
 path, then run the focused spec. Set the tier package, focus, and flags for
