@@ -1,0 +1,21 @@
+---
+version: 1
+
+# Base sandbox policy for the Crane coder harness. It matches the fleet
+# policies/base.yaml at the commit pinned by harness/code-minikube.yaml; keep
+# the two in sync when updating that pin. Provider profiles add network access.
+#
+# For an authorized e2e-minikube run, pre-code.sh replaces the runner's copy of
+# this file with the generated policy from stage-access.sh. That policy uses
+# the same filesystem and process settings, requires Landlock, and permits
+# only this job's src and tgt API endpoints.
+
+filesystem_policy:
+  include_workdir: true
+  read_only: [/usr, /lib, /proc, /dev/urandom, /app, /etc, /var/log]
+  read_write: [/sandbox, /tmp, /dev/null]
+landlock:
+  compatibility: best_effort
+process:
+  run_as_user: sandbox
+  run_as_group: sandbox

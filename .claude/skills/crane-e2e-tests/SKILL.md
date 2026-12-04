@@ -1,6 +1,6 @@
 ---
 name: crane-e2e-tests
-description: Create, review, or debug Crane E2E tests and CI, including migration scenarios, admin/non-admin runners, direct/indirect PVC transfers, synthetic OpenShift exports, plugin builds, and skipped-test diagnosis.
+description: Create, review, or debug Crane E2E tests and CI, including migration scenarios, admin/non-admin runners, direct/indirect PVC transfers, synthetic OpenShift exports, plugin builds, live minikube runs from a Fullsend sandbox, and skipped-test diagnosis.
 ---
 
 # Crane E2E tests
@@ -134,6 +134,56 @@ Pin an unmerged plugin build to its commit and record that revision.
 
 A local plugin test may skip with a clear reason when its required flag is
 absent. CI intended to cover it must supply that dependency and select the spec.
+
+## Live minikube clusters in a Fullsend sandbox
+
+A writer's `/fs-code` comment on an issue labeled `e2e-minikube` starts
+disposable `src` and `tgt` minikube profiles in the coder job. The sandbox
+then has `CRANE_E2E_ACCESS=minikube-cluster-admin`, a `KUBECONFIG` with `src`
+and `tgt` contexts, and `kubectl` in `/sandbox/workspace/bin`. Each context
+holds a separate cluster-admin token, valid for about 50 minutes from job
+setup. Check both APIs early, before editing:
+
+```bash
+kubectl --context=src -n fullsend-e2e --request-timeout=15s get configmap access-probe -o jsonpath='{.data.cluster}{"\n"}'
+kubectl --context=tgt -n fullsend-e2e --request-timeout=15s get configmap access-probe -o jsonpath='{.data.cluster}{"\n"}'
+```
+
+Each command should print its own context name. Treat timeouts, TLS errors,
+`Unauthorized`, and `Forbidden` as distinct results. A failed request does not
+prove that a resource is absent. Do not print the kubeconfig or its tokens.
+
+- Always pass `--context=src` or `--context=tgt`. Leave `fullsend-e2e` to the
+  workflow's identities and probes. Create fixtures in fresh namespaces and
+  delete them before you finish, so later iterations start clean.
+- The sandbox policy allows only `/sandbox/workspace/bin/kubectl` and
+  executables named `crane`, `tier0.test`, or `tier1.test` to reach the APIs.
+  Keep those basenames for the binaries you build.
+- `k8sdeploy`, plugins, cloud storage, and non-admin contexts are not
+  provisioned. The admin contexts do not substitute for the separate non-admin
+  identities in RBAC scenarios. Report any scenario these gaps prevent you
+  from running.
+
+Build the candidate checkout and run the focused spec without a separate
+Ginkgo CLI. Set the tier package, focus, and flags for the actual spec. Omit
+`--target-context` for a source-only spec:
+
+```bash
+go build -o /tmp/crane .
+go test -count=1 -v ./e2e-tests/tests/tier0 -run '^TestE2E$' -args \
+  --ginkgo.focus='<unique spec description>' --ginkgo.fail-on-empty \
+  --crane-bin=/tmp/crane --source-context=src --target-context=tgt --verbose-logs
+```
+
+In the `## Test plan` of `pr_body`, record the tested commit, the exact
+command, and the Ginkgo summary: specs that ran, passed, failed, and were
+skipped. Report a dependency download or compile failure separately from a
+test failure, and report infrastructure failures as such. A green Fullsend
+job, a compile-only check, or an empty selection does not show that the live
+spec passed. Existing PR E2E checks remain the merge gate.
+
+If `CRANE_E2E_ACCESS` is unset, do not look for another kubeconfig or assume
+that clusters from an earlier job still exist. Follow the next section.
 
 ## When live clusters are unavailable
 

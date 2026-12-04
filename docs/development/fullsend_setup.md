@@ -9,6 +9,9 @@ Fullsend provides triage, review, code, fix, retro, and prioritize agents for
 `d11de3ea0dde5aa652110b6716c19e000c426df7`. Agent sources in
 `.fullsend/config.yaml` reference `fullsend-ai/agents` v0.57.1, commit
 `ea29de9bb8b1729b04c0597b48a5c7aae62deb71`, with SHA-256 integrity checks.
+The code agent uses the local `.fullsend/harness/code-minikube.yaml`, which
+composes the pinned fleet code harness through `base:`; see
+[live minikube E2E access](#live-minikube-e2e-access).
 
 The configuration uses role-specific models on Google Vertex AI in `global`,
 billed to the project in `VERTEX_PROJECT_ID`. Changes take effect after merge
@@ -186,6 +189,62 @@ when the App has access and the expected fields exist. No board is selected
 by this installation. Prioritize does not run automatically on issue or PR
 changes, and there is no repository-local scheduled prioritization.
 
+### Live minikube E2E access
+
+A maintainer can let the code agent run a focused E2E spec against live
+clusters. See [Using Fullsend](fullsend.md#run-an-e2e-spec-on-live-minikube).
+Create the `e2e-minikube` repository label before first use.
+
+`.fullsend/harness/code-minikube.yaml` keeps the fleet code harness's image,
+model, providers, validation loop, and post-script. It replaces the
+pre-script and base policy with local files and adds three optional host
+files. Ordinary coder runs never create those files.
+
+`.fullsend/e2e/pre-code.sh` first runs the fleet `scripts/pre-code.sh` from the
+`base:` commit after checking its SHA-256. It preserves that script's
+failures and skip result. It starts clusters only when all of these hold:
+
+- The event is a newly created issue comment, not a PR comment, from a GitHub
+  user rather than a bot. The comment starts with `/fs-code`.
+- The issue had `e2e-minikube` when the comment was posted and still has it
+  when the GitHub API is rechecked.
+- The commenter has write, maintain, or admin access according to the
+  collaborator permission endpoint.
+- The job runs on a disposable x86-64 GitHub-hosted runner. Otherwise the run
+  fails.
+
+The script installs checksum-verified minikube v1.39.0 and kubectl v1.37.0.
+It then runs `make setup-minikube-same-network` from the trusted workflow
+checkout. Each profile gets 2 CPUs, 4096 MB of memory, and Kubernetes
+v1.37.0, without OLM or extra users.
+`.fullsend/e2e/stage-access.sh` then creates the `fullsend-sandbox` service
+account in the `fullsend-e2e` namespace of each cluster and binds it to
+`cluster-admin`. It requests a 50-minute token for each cluster and writes
+these files to `$RUNNER_TEMP/crane-e2e`:
+
+- a kubeconfig whose `src` and `tgt` servers are
+  `https://host.openshell.internal:<port>`, with the embedded cluster CA and
+  `tls-server-name: 127.0.0.1`;
+- the checked kubectl binary;
+- an environment file setting `KUBECONFIG` and `CRANE_E2E_ACCESS`;
+- a sandbox policy.
+
+The runner's minikube admin credentials stay on the runner. Both identities
+are checked from the runner before the sandbox starts.
+
+The generated policy replaces the runner's copy of `.fullsend/e2e/policy.yaml`.
+It keeps the fleet filesystem and process settings and sets Landlock to
+`hard_requirement`. It allows TCP passthrough only to the two API ports, and
+only for `/sandbox/workspace/bin/kubectl` and executables named `crane`,
+`tier0.test`, or `tier1.test`. Provider profiles still supply GitHub, inference,
+and package-registry access. Clusters and tokens end with the job. Tokens can
+expire before a long run or its validation retry finishes.
+
+Review changes to `.fullsend/harness/`, `.fullsend/e2e/`, and
+`.fullsend/config.yaml` as carefully as workflow changes. They control code
+that runs on the runner and the access granted to the sandbox. Keep both
+scripts executable.
+
 ## Current status
 
 | Capability | Status |
@@ -216,7 +275,11 @@ cancel already active runs separately when needed.
 On upgrade, refresh the complete shim and thin caller from the matching
 Fullsend scaffold, then retain the `migtools/crane` job guards, `VERTEX_*`
 variable mappings, and selected secret forwarding. Update workflow commit
-pins and all six fleet harness commit/integrity pins together. Inspect upstream
+pins and all six fleet harness commit/integrity pins together. For code, update
+`base:` in `.fullsend/harness/code-minikube.yaml`, the fleet pre-script commit
+and SHA-256 in `.fullsend/e2e/pre-code.sh`, and the settings copied from the
+fleet `policies/base.yaml` into `.fullsend/e2e/policy.yaml` and
+`.fullsend/e2e/stage-access.sh`. Inspect upstream
 model aliases, persona frontmatter, and the fleet Vertex environment for changes
 to the required model access, then run lint and actionlint.
 The inherited fleet harnesses already pin their sandbox images by digest.

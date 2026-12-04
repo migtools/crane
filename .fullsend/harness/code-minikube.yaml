@@ -1,0 +1,25 @@
+---
+# Crane coder harness: the pinned fleet code harness plus opt-in live minikube
+# E2E access. Ordinary coder runs keep the fleet behavior. A writer's /fs-code
+# comment on an issue labeled e2e-minikube starts src and tgt minikube profiles
+# in the coder job and stages sandbox access to both APIs (e2e/pre-code.sh).
+# Relative runtime paths resolve from .fullsend/.
+#
+# On upgrade, update base: and the fleet pin in e2e/pre-code.sh together, and
+# keep e2e/policy.yaml in sync with the fleet policies/base.yaml.
+base: https://raw.githubusercontent.com/fullsend-ai/agents/ea29de9bb8b1729b04c0597b48a5c7aae62deb71/harness/code.yaml#sha256=cfa49d4677cc4d6544fcf878e05b0f95620bbb62907289dbc5a22681a7679976
+
+pre_script: e2e/pre-code.sh
+policy: e2e/policy.yaml
+
+# Only an authorized e2e-minikube run creates these files.
+host_files:
+  - src: ${RUNNER_TEMP}/crane-e2e/kubectl
+    dest: /sandbox/workspace/bin/kubectl
+    optional: true
+  - src: ${RUNNER_TEMP}/crane-e2e/kubeconfig.json
+    dest: /sandbox/workspace/minikube-kubeconfig.json
+    optional: true
+  - src: ${RUNNER_TEMP}/crane-e2e/minikube.env
+    dest: /sandbox/workspace/.env.d/crane-minikube.env
+    optional: true
