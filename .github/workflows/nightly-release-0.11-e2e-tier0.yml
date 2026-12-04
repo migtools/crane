@@ -13,7 +13,9 @@ jobs:
     uses: ./.github/workflows/reusable-e2e-tier-tests.yml
     with:
       checkout_ref: release-0.11
-      label_filter: tier0
+      # Shipwright tests need a dedicated job that installs Tekton/Shipwright.
+      # None exist on this release branch today; exclude them from the generic tier.
+      label_filter: "tier0 && !shipwright"
 
   notify-on-nightly-failure:
     needs: run-e2e

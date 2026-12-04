@@ -20,6 +20,8 @@ jobs:
       run_mode: ${{ steps.changed_tests.outputs.run_mode }}
       test_paths: ${{ steps.changed_tests.outputs.test_paths }}
       focus_file_regex: ${{ steps.changed_tests.outputs.focus_file_regex }}
+      has_shipwright_tests: ${{ steps.changed_tests.outputs.has_shipwright_tests }}
+      shipwright_touched: ${{ steps.changed_tests.outputs.shipwright_touched }}
       full_reason: ${{ steps.changed_tests.outputs.full_reason }}
     steps:
       - name: Checkout
@@ -33,6 +35,15 @@ jobs:
           BASE_SHA="${{ github.event.pull_request.base.sha }}"
           HEAD_SHA="${{ github.event.pull_request.head.sha }}"
           ALL_CHANGED="$(git diff --name-only "$BASE_SHA"..."$HEAD_SHA")"
+
+          # Tekton/Shipwright are only needed by tests labeled "shipwright".
+          # Detect them in the checked-out tree so full runs add the dedicated
+          # job only once such tests exist, and focused runs can route to it.
+          has_shipwright_tests=false
+          if grep -REq 'Label\([^)]*shipwright' e2e-tests/tests 2>/dev/null; then
+            has_shipwright_tests=true
+          fi
+          shipwright_touched=false
 
           has_outside_e2e=false
           while IFS= read -r file; do
@@ -51,6 +62,8 @@ jobs:
             echo "full_reason=outside_e2e" >> "$GITHUB_OUTPUT"
             echo "test_paths=" >> "$GITHUB_OUTPUT"
             echo "focus_file_regex=" >> "$GITHUB_OUTPUT"
+            echo "has_shipwright_tests=$has_shipwright_tests" >> "$GITHUB_OUTPUT"
+            echo "shipwright_touched=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -62,6 +75,8 @@ jobs:
             echo "full_reason=skip" >> "$GITHUB_OUTPUT"
             echo "test_paths=" >> "$GITHUB_OUTPUT"
             echo "focus_file_regex=" >> "$GITHUB_OUTPUT"
+            echo "has_shipwright_tests=$has_shipwright_tests" >> "$GITHUB_OUTPUT"
+            echo "shipwright_touched=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
@@ -69,6 +84,8 @@ jobs:
           has_impactful_non_test=false
           suite_file_changed=false
           test_files=""
+          generic_test_files=""
+          shipwright_test_files=""
 
           while IFS= read -r file; do
             [ -z "$file" ] && continue
@@ -76,6 +93,11 @@ jobs:
               e2e-tests/tests/tier0/*_test.go|e2e-tests/tests/tier1/*_test.go)
                 has_tests=true
                 test_files="${test_files}${file}"$'\n'
+                if grep -Eq 'Label\([^)]*shipwright' "$file"; then
+                  shipwright_test_files="${shipwright_test_files}${file}"$'\n'
+                else
+                  generic_test_files="${generic_test_files}${file}"$'\n'
+                fi
                 if [ "$file" = "e2e-tests/tests/tier0/e2e_suite_test.go" ] || [ "$file" = "e2e-tests/tests/tier1/e2e_suite_test.go" ]; then
                   suite_file_changed=true
                 fi
@@ -94,11 +116,18 @@ jobs:
             echo "full_reason=skip" >> "$GITHUB_OUTPUT"
             echo "test_paths=" >> "$GITHUB_OUTPUT"
             echo "focus_file_regex=" >> "$GITHUB_OUTPUT"
+            echo "has_shipwright_tests=$has_shipwright_tests" >> "$GITHUB_OUTPUT"
+            echo "shipwright_touched=false" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           TEST_PATHS="$(printf '%s' "$test_files" | sort -u | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-          FOCUS_FILE_REGEX="$(printf '%s' "$test_files" | sort -u | sed -E 's/[][(){}.^$*+?|\\]/\\&/g' | paste -sd'|' -)"
+          # Generic focus regex excludes shipwright-labeled tests; those run in the
+          # dedicated e2e-indirect-shipwright job, which installs Tekton/Shipwright.
+          FOCUS_FILE_REGEX="$(printf '%s' "$generic_test_files" | sort -u | sed -E 's/[][(){}.^$*+?|\\]/\\&/g' | paste -sd'|' -)"
+          if [ -n "$shipwright_test_files" ]; then
+            shipwright_touched=true
+          fi
 
           if [ "$has_impactful_non_test" = "true" ] || [ "$suite_file_changed" = "true" ] || [ "$has_tests" = "false" ]; then
             echo "run_mode=all" >> "$GITHUB_OUTPUT"
@@ -110,6 +139,8 @@ jobs:
           echo "run_tests=true" >> "$GITHUB_OUTPUT"
           echo "test_paths=$TEST_PATHS" >> "$GITHUB_OUTPUT"
           echo "focus_file_regex=$FOCUS_FILE_REGEX" >> "$GITHUB_OUTPUT"
+          echo "has_shipwright_tests=$has_shipwright_tests" >> "$GITHUB_OUTPUT"
+          echo "shipwright_touched=$shipwright_touched" >> "$GITHUB_OUTPUT"
 
       - name: Print execution plan
         env:
@@ -196,7 +227,7 @@ jobs:
 
       - name: Run tier0 e2e tests (indirect)
         run: |
-          ginkgo run -v -r --procs=4 --timeout=90m --label-filter="tier0" e2e-tests/tests -- \
+          ginkgo run -v -r --procs=4 --timeout=90m --label-filter="tier0 && !shipwright" e2e-tests/tests -- \
             --k8sdeploy-bin=k8sdeploy \
             --crane-bin=${{ github.workspace }}/crane \
             --source-context=src \
@@ -279,10 +310,123 @@ jobs:
             --cloud-storage="remote:crane-indirect-e2e" \
             --rclone-config-file=/tmp/rclone-ci.conf
 
+  # Shipwright-labeled tests are the only ones that need Tekton/Shipwright
+  # installed, so they run in a dedicated job instead of every tier job.
+  e2e-indirect-shipwright:
+    needs: detect-changes
+    if: |
+      needs.detect-changes.outputs.run_tests == 'true' &&
+      needs.detect-changes.outputs.has_shipwright_tests == 'true' &&
+      (needs.detect-changes.outputs.run_mode == 'all' ||
+       (needs.detect-changes.outputs.run_mode == 'focused' &&
+        needs.detect-changes.outputs.shipwright_touched == 'true'))
+    permissions:
+      contents: read
+    runs-on: ubuntu-22.04
+    timeout-minutes: 120
+    env:
+      CRANE_BIN: ${{ github.workspace }}/crane
+      E2E_SUITE_DIR: e2e-tests/tests
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup minikube clusters
+        uses: ./.github/actions/setup-minikube-clusters
+        with:
+          cpus: max
+          memory: "8192"
+          create_users: "true"
+          src_user: "dev"
+          tgt_user: "dev"
+
+      - name: Setup BuildConfig CRD and Shipwright
+        uses: ./.github/actions/setup-shipwright-buildconfig
+        with:
+          source_context: src
+          target_context: tgt
+
+      - name: Setup MinIO for indirect transfer
+        uses: ./.github/actions/setup-indirect-minio
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Clone k8s-apps-deployer
+        run: git clone https://github.com/migtools/k8s-apps-deployer.git
+
+      - name: Create venv and install package
+        run: |
+          cd k8s-apps-deployer
+          python3 -m venv venv
+          echo "$PWD/venv/bin" >> $GITHUB_PATH
+          ./venv/bin/pip install --upgrade pip
+          ./venv/bin/pip install -e .
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
+      - name: Install Ginkgo CLI
+        run: |
+          GINKGO_VERSION="$(go list -m -f '{{.Version}}' github.com/onsi/ginkgo/v2)"
+          go install "github.com/onsi/ginkgo/v2/ginkgo@$GINKGO_VERSION"
+          echo "$(go env GOPATH)/bin" >> $GITHUB_PATH
+          ginkgo version
+
+      - name: Build crane CLI
+        run: go build -o "$CRANE_BIN" .
+
+      - name: Build OpenShift plugin
+        id: openshift_plugin
+        uses: ./.github/actions/build-openshift-plugin
+
+      - name: Build BuildConfig to Shipwright plugin
+        env:
+          PLUGIN_DIR: ${{ steps.openshift_plugin.outputs.plugin_dir }}
+        run: |
+          set -euo pipefail
+          echo "Cloning BuildConfig to Shipwright plugin repository..."
+          git clone https://github.com/migtools/crane-plugin-buildconfig-to-builds.git
+          cd crane-plugin-buildconfig-to-builds
+          echo "Building plugin..."
+          GOTOOLCHAIN=auto go build -o crane-plugin-buildconfig-to-builds .
+          chmod +x crane-plugin-buildconfig-to-builds
+          echo "Plugin built successfully"
+
+          # Install next to the OpenShift plugin: --plugin-dir takes a single
+          # directory, so both plugins have to share one.
+          cp crane-plugin-buildconfig-to-builds "$PLUGIN_DIR/"
+          chmod +x "$PLUGIN_DIR/crane-plugin-buildconfig-to-builds"
+          echo "Plugin available at: $PLUGIN_DIR"
+          ls -lh "$PLUGIN_DIR"
+
+      - name: Run shipwright e2e tests (indirect)
+        env:
+          PLUGIN_DIR: ${{ steps.openshift_plugin.outputs.plugin_dir }}
+        run: |
+          ginkgo run -v -r --procs=4 --timeout=90m --label-filter="shipwright" "$E2E_SUITE_DIR" -- \
+            --k8sdeploy-bin=k8sdeploy \
+            --crane-bin=$CRANE_BIN \
+            --source-context=src \
+            --target-context=tgt \
+            --source-nonadmin-context=src-dev \
+            --target-nonadmin-context=tgt-dev \
+            --plugin-dir="$PLUGIN_DIR" \
+            --verbose-logs \
+            --cloud-storage="remote:crane-indirect-e2e" \
+            --rclone-config-file=/tmp/rclone-ci.conf
+
   # Focused mode: only touched test files with indirect transfer
   e2e-indirect-focused:
     needs: detect-changes
-    if: needs.detect-changes.outputs.run_tests == 'true' && needs.detect-changes.outputs.run_mode == 'focused'
+    if: |
+      needs.detect-changes.outputs.run_tests == 'true' &&
+      needs.detect-changes.outputs.run_mode == 'focused' &&
+      needs.detect-changes.outputs.focus_file_regex != ''
     permissions:
       contents: read
     runs-on: ubuntu-22.04
@@ -364,6 +508,7 @@ jobs:
       - detect-changes
       - e2e-indirect-tier0
       - e2e-indirect-tier1
+      - e2e-indirect-shipwright
       - e2e-indirect-focused
     if: |
       always() &&
@@ -378,17 +523,35 @@ jobs:
           RUN_MODE: ${{ needs.detect-changes.outputs.run_mode }}
           TIER0_RESULT: ${{ needs.e2e-indirect-tier0.result }}
           TIER1_RESULT: ${{ needs.e2e-indirect-tier1.result }}
+          SHIPWRIGHT_RESULT: ${{ needs.e2e-indirect-shipwright.result }}
           FOCUSED_RESULT: ${{ needs.e2e-indirect-focused.result }}
+          FOCUS_FILE_REGEX: ${{ needs.detect-changes.outputs.focus_file_regex }}
+          HAS_SHIPWRIGHT_TESTS: ${{ needs.detect-changes.outputs.has_shipwright_tests }}
+          SHIPWRIGHT_TOUCHED: ${{ needs.detect-changes.outputs.shipwright_touched }}
         run: |
           set -euo pipefail
           run_mode="$RUN_MODE"
           tier0_result="$TIER0_RESULT"
           tier1_result="$TIER1_RESULT"
+          shipwright_result="$SHIPWRIGHT_RESULT"
           focused_result="$FOCUSED_RESULT"
+
+          # The dedicated shipwright job only runs when the selected tests need
+          # Tekton/Shipwright: all mode with shipwright tests in the tree, or
+          # focused mode when a shipwright-labeled test was touched.
+          shipwright_needed=false
+          if [ "$HAS_SHIPWRIGHT_TESTS" = "true" ]; then
+            if [ "$run_mode" = "all" ]; then
+              shipwright_needed=true
+            elif [ "$run_mode" = "focused" ] && [ "$SHIPWRIGHT_TOUCHED" = "true" ]; then
+              shipwright_needed=true
+            fi
+          fi
 
           echo "run_mode=${run_mode}"
           echo "e2e-indirect-tier0=${tier0_result}"
           echo "e2e-indirect-tier1=${tier1_result}"
+          echo "e2e-indirect-shipwright=${shipwright_result} (needed=${shipwright_needed})"
           echo "e2e-indirect-focused=${focused_result}"
 
           if [ "$run_mode" = "all" ]; then
@@ -396,13 +559,21 @@ jobs:
               echo "::error::Indirect E2E failed (tier0=${tier0_result}, tier1=${tier1_result})."
               exit 1
             fi
+            if [ "$shipwright_needed" = "true" ] && [ "$shipwright_result" != "success" ]; then
+              echo "::error::Indirect shipwright E2E failed (e2e-indirect-shipwright=${shipwright_result})."
+              exit 1
+            fi
             echo "Indirect E2E passed (tier0 + tier1)."
             exit 0
           fi
 
           if [ "$run_mode" = "focused" ]; then
-            if [ "$focused_result" != "success" ]; then
+            if [ -n "$FOCUS_FILE_REGEX" ] && [ "$focused_result" != "success" ]; then
               echo "::error::Indirect focused E2E failed (e2e-indirect-focused=${focused_result})."
+              exit 1
+            fi
+            if [ "$shipwright_needed" = "true" ] && [ "$shipwright_result" != "success" ]; then
+              echo "::error::Indirect focused shipwright E2E failed (e2e-indirect-shipwright=${shipwright_result})."
               exit 1
             fi
             echo "Indirect focused E2E passed."
