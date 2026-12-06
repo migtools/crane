@@ -4,14 +4,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/konveyor/crane/internal/apply"
+	"github.com/konveyor/crane/internal/cli"
 	"github.com/konveyor/crane/internal/flags"
 	"github.com/konveyor/crane/internal/kustomize"
 	internalTransform "github.com/konveyor/crane/internal/transform"
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	genericclioptions "k8s.io/cli-runtime/pkg/genericclioptions"
 )
 
 type Options struct {
@@ -28,6 +31,7 @@ type Options struct {
 	// Positional arguments for stage selection
 	RequestedStages []string
 	log             *logrus.Logger
+	genericclioptions.IOStreams
 }
 
 type Flags struct {
@@ -76,10 +80,11 @@ func (o *Options) Run() error {
 	return o.run()
 }
 
-func NewApplyCommand(f *flags.GlobalFlags) *cobra.Command {
+func NewApplyCommand(streams genericclioptions.IOStreams, f *flags.GlobalFlags) *cobra.Command {
 	o := &Options{
 		cobraGlobalFlags: f,
 		log:              logrus.StandardLogger(),
+		IOStreams:        streams,
 	}
 	cmd := &cobra.Command{
 		Use:   "apply [stage...]",
@@ -142,7 +147,7 @@ func addFlagsForOptions(o *Flags, cmd *cobra.Command) {
 
 func (o *Options) run() error {
 	log := o.log
-	log.Infof("Starting apply...")
+	log.Debugf("Starting apply...")
 
 	transformDir, err := filepath.Abs(o.TransformDir)
 	if err != nil {
@@ -170,16 +175,13 @@ func (o *Options) run() error {
 		log.Errorf("Failed to create output directory %q: %v", outputDir, err)
 		return fmt.Errorf("failed to create output directory: %w", err)
 	}
-	log.Debugf("Output directory ready: %q", outputDir)
 
-	// Parse and validate kustomize arguments
 	kustomizeArgs, err := kustomize.ParseAndValidateArgs(o.KustomizeArgs)
 	if err != nil {
 		log.Debugf("Invalid kustomize-args: %v", err)
 		return fmt.Errorf("invalid kustomize-args: %w", err)
 	}
 
-	// Create applier
 	applier := &apply.KustomizeApplier{
 		Log:               log.WithField("command", "apply").Logger,
 		TransformDir:      transformDir,
@@ -189,12 +191,8 @@ func (o *Options) run() error {
 		Ordered:           o.Ordered,
 	}
 
-	// Determine which stages to apply
 	var selector internalTransform.StageSelector
-
 	if len(o.RequestedStages) > 0 {
-		// User specified specific stages via positional arguments
-		// Validate that all requested stages can be resolved
 		existingStages, err := internalTransform.DiscoverStages(transformDir)
 		if err != nil {
 			log.Errorf("Failed to discover stages in %q: %v", transformDir, err)
@@ -202,12 +200,10 @@ func (o *Options) run() error {
 		}
 		log.Debugf("Discovered %d existing stage(s)", len(existingStages))
 
-		// Track which requested stages were found
 		resolvedStages := make(map[string]bool)
 		for _, requested := range o.RequestedStages {
 			found := false
 			for _, stage := range existingStages {
-				// Match by directory name OR plugin name
 				if stage.DirName == requested || stage.PluginName == requested {
 					log.Debugf("Resolved stage %q → %q", requested, stage.DirName)
 					found = true
@@ -220,34 +216,72 @@ func (o *Options) run() error {
 			}
 		}
 
-		// Check if any requested stages were not found
 		var unresolved []string
 		for _, requested := range o.RequestedStages {
 			if !resolvedStages[requested] {
 				unresolved = append(unresolved, requested)
 			}
 		}
-
 		if len(unresolved) > 0 {
-			log.Debugf("Requested stage(s) not found: %v. Available stages: %v", unresolved, getStageNames(existingStages))
+			log.Debugf("Requested stage(s) not found: %v. Available: %v", unresolved, getStageNames(existingStages))
 			return fmt.Errorf("requested stage(s) not found: %v. Available stages: %v", unresolved, getStageNames(existingStages))
 		}
 
-		selector = internalTransform.StageSelector{
-			Stages: o.RequestedStages,
-		}
-		log.Infof("Applying %d stage(s): %v", len(o.RequestedStages), o.RequestedStages)
+		selector = internalTransform.StageSelector{Stages: o.RequestedStages}
+		log.Debugf("Applying %d stage(s): %v", len(o.RequestedStages), o.RequestedStages)
 	} else {
-		// Default: apply all stages
-		// This ensures sequential consistency - each stage output is materialized
-		log.Info("Applying all stages...")
-		// Empty selector means apply all discovered stages
+		log.Debugf("Applying all stages...")
 	}
 
-	if runErr := applier.ApplyMultiStage(selector); runErr != nil {
-		log.Errorf("Apply failed: %v", runErr)
-		return runErr
+	// Resolve final stage first so we can name it in the banner
+	lastStage, err := applier.ResolveLastStage(selector)
+	if err != nil {
+		log.Errorf("Failed to resolve stage: %v", err)
+		return err
 	}
-	log.Infof("Apply complete")
+
+	cli.PrintBanner(o.ErrOut, "crane apply", []cli.OutputField{
+		{Label: "transform-dir", Value: transformDir},
+		{Label: "output-dir", Value: outputDir},
+		{Label: "mode", Value: fmt.Sprintf("final selected stage → %s", lastStage.DirName)},
+	})
+
+	phases := cli.NewPhaseTracker(o.ErrOut, 3)
+
+	// Phase 1: kustomize build
+	phases.Start(fmt.Sprintf("kubectl kustomize (stage %s)", lastStage.DirName))
+	output, err := applier.BuildStage(lastStage)
+	if err != nil {
+		log.Errorf("Kustomize build failed: %v", err)
+		return phases.Fail(err, "kustomize build failed")
+	}
+	phases.End("ok", "")
+
+	// Phase 2: write bundle
+	phases.Start("Writing bundle")
+	bundlePath, err := applier.WriteBundle(output)
+	if err != nil {
+		log.Errorf("Failed to write bundle: %v", err)
+		return phases.Fail(err, "failed to write bundle")
+	}
+	phases.End(bundlePath, "")
+
+	// Phase 3: split files
+	phases.Start("Splitting multi-doc YAML into resource files")
+	count, err := applier.SplitToFiles(output)
+	if err != nil {
+		log.Errorf("Failed to split YAML into resource files: %v", err)
+		return phases.Fail(err, "failed to split YAML")
+	}
+	phases.End(fmt.Sprintf("%d resources", count), "")
+
+	cli.PrintSummary(o.ErrOut, []cli.OutputField{
+		{Label: "output", Value: bundlePath},
+		{Label: "resources dir", Value: filepath.Join(outputDir, "resources") + "/"},
+		{Label: "resources written", Value: fmt.Sprintf("%d", count)},
+		{Label: "duration", Value: phases.Elapsed().Round(time.Second).String()},
+	}, true)
+
+	log.Debugf("Apply complete: stage=%s, files=%d", lastStage.DirName, count)
 	return nil
 }
