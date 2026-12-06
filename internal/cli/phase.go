@@ -25,15 +25,15 @@ func NewPhaseTracker(w io.Writer, totalPhases int) *PhaseTracker {
 func (p *PhaseTracker) Start(name string) {
 	p.current++
 	p.name = name
-	fmt.Fprintf(p.w, "[%d/%d] %s ...", p.current, p.total, name)
+	fmt.Fprintf(p.w, "[%d/%d] %s ...\n", p.current, p.total, name)
 }
 
 func (p *PhaseTracker) End(status string, detail string) {
+	line := fmt.Sprintf("[%d/%d] %s ... %s", p.current, p.total, p.name, status)
 	if detail != "" {
-		fmt.Fprintf(p.w, " %s  %s\n", status, detail)
-	} else {
-		fmt.Fprintf(p.w, " %s\n", status)
+		line += "  " + detail
 	}
+	fmt.Fprintf(p.w, "%s\n", line)
 }
 
 // Complete advances to the next phase and writes its finished result in one line.

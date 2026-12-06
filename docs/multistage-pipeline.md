@@ -434,10 +434,10 @@ selector := transform.StageSelector{
     FromStage: "10_KubernetesPlugin",
     ToStage:   "30_ImagestreamPlugin",
 }
-err = applier.ApplyMultiStage(selector)
+_, err = applier.ApplyMultiStage(selector)
 
 // Apply all stages sequentially
-err = applier.ApplyMultiStage(transform.StageSelector{})
+_, err = applier.ApplyMultiStage(transform.StageSelector{})
 ```
 
 ## Further Reading

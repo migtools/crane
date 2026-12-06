@@ -112,6 +112,9 @@ func (k *KustomizeApplier) ResolveLastStage(selector internalTransform.StageSele
 
 // BuildStage runs kustomize on the given stage and optionally filters cluster-scoped resources.
 func (k *KustomizeApplier) BuildStage(stage internalTransform.Stage) ([]byte, error) {
+	if k.Log == nil {
+		k.Log = logrus.StandardLogger()
+	}
 	output, err := k.runKustomizeBuild(stage.Path)
 	if err != nil {
 		k.Log.Debugf("Kustomize build failed for stage %s: %v", stage.DirName, err)
@@ -129,6 +132,9 @@ func (k *KustomizeApplier) BuildStage(stage internalTransform.Stage) ([]byte, er
 
 // WriteBundle writes the consolidated multi-document YAML to output/output.yaml and returns its path.
 func (k *KustomizeApplier) WriteBundle(yamlData []byte) (string, error) {
+	if k.Log == nil {
+		k.Log = logrus.StandardLogger()
+	}
 	outputPath := filepath.Join(k.OutputDir, "output.yaml")
 	if err := os.MkdirAll(k.OutputDir, 0700); err != nil {
 		k.Log.Debugf("Failed to create output directory %s: %v", k.OutputDir, err)
@@ -248,6 +254,9 @@ func (k *KustomizeApplier) filterClusterScopedResources(yamlData []byte) ([]byte
 
 // SplitToFiles splits a multi-document YAML into individual resource files and returns the count written.
 func (k *KustomizeApplier) SplitToFiles(yamlData []byte) (int, error) {
+	if k.Log == nil {
+		k.Log = logrus.StandardLogger()
+	}
 	// Parse multi-document YAML
 	decoder := yamlv3.NewDecoder(strings.NewReader(string(yamlData)))
 	var countFile int
