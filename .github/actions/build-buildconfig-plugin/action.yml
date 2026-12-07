@@ -1,0 +1,60 @@
+name: build-buildconfig-plugin
+description: Build the BuildConfig-to-Shipwright plugin from the branch matching the current crane ref
+
+inputs:
+  plugin_dir:
+    description: Directory where the plugin binary is written
+    required: true
+  ref:
+    description: Explicit plugin branch to check out. Defaults to the PR head branch, then the PR base branch, then the plugin default branch.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Clone and build BuildConfig to Shipwright plugin
+      shell: bash
+      env:
+        PLUGIN_DIR: ${{ inputs.plugin_dir }}
+        PLUGIN_REF: ${{ inputs.ref }}
+      run: |
+        set -euo pipefail
+        plugin_url="https://github.com/migtools/crane-plugin-buildconfig-to-builds.git"
+        checkout_dir="${RUNNER_TEMP}/crane-plugin-buildconfig-to-builds"
+        rm -rf "$checkout_dir"
+
+        branch=""
+        if [ -n "$PLUGIN_REF" ]; then
+          if ! git ls-remote --exit-code --heads "$plugin_url" "refs/heads/${PLUGIN_REF}" >/dev/null 2>&1; then
+            echo "::error::BuildConfig plugin branch '${PLUGIN_REF}' not found in ${plugin_url}"
+            exit 1
+          fi
+          branch="$PLUGIN_REF"
+        else
+          # Prefer the branch under test, then the PR target branch. This keeps
+          # release branches paired with the matching plugin release instead of
+          # always testing against the plugin's latest default branch.
+          for candidate in "${GITHUB_HEAD_REF:-}" "${GITHUB_BASE_REF:-}"; do
+            [ -z "$candidate" ] && continue
+            if git ls-remote --exit-code --heads "$plugin_url" "refs/heads/${candidate}" >/dev/null 2>&1; then
+              branch="$candidate"
+              break
+            fi
+          done
+        fi
+
+        if [ -n "$branch" ]; then
+          echo "==> Building BuildConfig plugin from branch '${branch}'"
+          git clone --depth=1 --branch "$branch" "$plugin_url" "$checkout_dir"
+        else
+          echo "==> No matching plugin branch for '${GITHUB_HEAD_REF:-}/${GITHUB_BASE_REF:-}'; using the default branch"
+          git clone --depth=1 "$plugin_url" "$checkout_dir"
+        fi
+
+        mkdir -p "$PLUGIN_DIR"
+        echo "==> Building plugin..."
+        GOTOOLCHAIN=auto go build -C "$checkout_dir" -o "$PLUGIN_DIR/crane-plugin-buildconfig-to-builds" .
+        chmod +x "$PLUGIN_DIR/crane-plugin-buildconfig-to-builds"
+        echo "Plugin available at: $PLUGIN_DIR"
+        ls -lh "$PLUGIN_DIR"

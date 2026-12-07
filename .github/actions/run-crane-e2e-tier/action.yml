@@ -57,6 +57,10 @@ inputs:
     description: Install Tekton/Shipwright and build the BuildConfig-to-Shipwright plugin (only needed for shipwright-labeled tests)
     required: false
     default: "false"
+  plugin_ref:
+    description: Explicit crane-plugin-buildconfig-to-builds branch (defaults to the PR head/base branch or the plugin default branch)
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -118,25 +122,10 @@ runs:
 
     - name: Build BuildConfig to Shipwright plugin
       if: inputs.install_shipwright == 'true'
-      shell: bash
-      env:
-        PLUGIN_DIR: ${{ steps.openshift_plugin.outputs.plugin_dir }}
-      run: |
-        set -euo pipefail
-        echo "Cloning BuildConfig to Shipwright plugin repository..."
-        git clone https://github.com/migtools/crane-plugin-buildconfig-to-builds.git
-        cd crane-plugin-buildconfig-to-builds
-        echo "Building plugin..."
-        GOTOOLCHAIN=auto go build -o crane-plugin-buildconfig-to-builds .
-        chmod +x crane-plugin-buildconfig-to-builds
-        echo "Plugin built successfully"
-
-        # Install next to the OpenShift plugin: --plugin-dir takes a single
-        # directory, so both plugins have to share one.
-        cp crane-plugin-buildconfig-to-builds "$PLUGIN_DIR/"
-        chmod +x "$PLUGIN_DIR/crane-plugin-buildconfig-to-builds"
-        echo "Plugin available at: $PLUGIN_DIR"
-        ls -lh "$PLUGIN_DIR"
+      uses: ./.github/actions/build-buildconfig-plugin
+      with:
+        plugin_dir: ${{ steps.openshift_plugin.outputs.plugin_dir }}
+        ref: ${{ inputs.plugin_ref }}
 
     - name: Run crane e2e tests
       shell: bash
