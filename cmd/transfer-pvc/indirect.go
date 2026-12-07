@@ -842,13 +842,38 @@ func storageClassLabel(pvc *corev1.PersistentVolumeClaim) string {
 }
 
 // warningEvents returns recent Warning event messages ("Reason: Message") for
-// the pod and the given PVCs, newest first and capped. Events are listed once
-// for the namespace; an access error yields no events rather than failing.
+// the pod and the given PVCs, newest first and capped. It queries by field
+// selector (the pod's UID and each PVC name) rather than listing every event in
+// the namespace, which can be large and slow in a busy one. Results are filtered
+// in-process for attribution; a failed query is logged and skipped so partial
+// diagnostics still return.
 func warningEvents(ctx context.Context, c client.Client, namespace, podName string, podUID types.UID, pvcs map[string]*corev1.PersistentVolumeClaim, log *logrus.Logger) []string {
-	eventList := &corev1.EventList{}
-	if err := c.List(ctx, eventList, client.InNamespace(namespace)); err != nil {
-		log.Debugf("Cannot list events in %s for startup diagnostics: %v", namespace, err)
-		return nil
+	var candidates []corev1.Event
+	collect := func(field, value string) {
+		list := &corev1.EventList{}
+		if err := c.List(ctx, list, client.InNamespace(namespace), client.MatchingFields{field: value}); err != nil {
+			log.Debugf("Cannot list events in %s by %s=%s for startup diagnostics: %v", namespace, field, value, err)
+			return
+		}
+		candidates = append(candidates, list.Items...)
+	}
+
+	// A known pod UID identifies exactly this pod's events. Without one (the pod
+	// read failed) we can't attribute any pod event, so we skip the pod query.
+	if podUID != "" {
+		collect("involvedObject.uid", string(podUID))
+	}
+	// PVCs are queried by name, not UID, so provisioner events that omit the
+	// involvedObject UID are still found; the UID check in matches() then drops
+	// any event that belongs to a different (e.g. prior) PVC of the same name.
+	// Names are sorted for deterministic output.
+	pvcNames := make([]string, 0, len(pvcs))
+	for name := range pvcs {
+		pvcNames = append(pvcNames, name)
+	}
+	sort.Strings(pvcNames)
+	for _, name := range pvcNames {
+		collect("involvedObject.name", name)
 	}
 
 	matches := func(obj corev1.ObjectReference) bool {
@@ -870,8 +895,8 @@ func warningEvents(ctx context.Context, c client.Client, namespace, podName stri
 		return false
 	}
 
-	relevant := make([]corev1.Event, 0, len(eventList.Items))
-	for _, e := range eventList.Items {
+	relevant := make([]corev1.Event, 0, len(candidates))
+	for _, e := range candidates {
 		if e.Type == corev1.EventTypeWarning && matches(e.InvolvedObject) {
 			relevant = append(relevant, e)
 		}
@@ -914,13 +939,21 @@ func eventTime(e corev1.Event) time.Time {
 	return e.CreationTimestamp.Time
 }
 
+// destRemediation warns that a PVC's storage class is immutable, so
+// --dest-storage-class only applies to a newly created PVC; an existing one must be
+// remediated by hand (confirm it is the right PVC before replacing it).
+const destRemediation = "; the existing destination PVC's storage class cannot be changed in place, so remediate it by hand (confirm it's the right PVC before replacing it) before retrying"
+
 // storageClassHint suggests fixes when an unbound PVC requests a missing storage
 // class, naming each affected PVC and the classes that do exist. Only the
 // destination PVC (matched by destPVCName) gets destination-specific guidance and
 // the identity caution; other PVCs (e.g. a source PVC) get only a bare
 // "class not found" line. When downloadOnly is true the hint skips
 // --dest-storage-class (which can't change a pre-created PVC) and says to recreate
-// it from its manifest. Returns "" when every PVC is bound or names a real class.
+// it from its manifest. When the storage classes can't be listed (e.g. a
+// namespace-scoped caller lacks cluster-scoped list permission) it falls back to
+// storageClassHintWithoutList rather than staying silent. Returns "" when every PVC
+// is bound or names a real class.
 func storageClassHint(ctx context.Context, c client.Client, pvcs map[string]*corev1.PersistentVolumeClaim, destPVCName string, downloadOnly bool, log *logrus.Logger) string {
 	// Non-empty class requested by each still-unbound PVC, keyed by PVC name.
 	requested := map[string]string{}
@@ -938,8 +971,11 @@ func storageClassHint(ctx context.Context, c client.Client, pvcs map[string]*cor
 
 	scList := &storagev1.StorageClassList{}
 	if err := c.List(ctx, scList); err != nil {
+		// A namespace-scoped caller commonly lacks permission to list cluster-scoped
+		// storage classes. We still know which PVC requested which class, so give the
+		// mode-aware fix instead of staying silent.
 		log.Debugf("Cannot list storage classes for startup diagnostics: %v", err)
-		return ""
+		return storageClassHintWithoutList(requested, destPVCName, downloadOnly)
 	}
 	existing := map[string]bool{}
 	var available []string
@@ -964,11 +1000,6 @@ func storageClassHint(ctx context.Context, c client.Client, pvcs map[string]*cor
 		return ""
 	}
 	sort.Strings(missing)
-
-	// A PVC's storage class is immutable, so --dest-storage-class only applies to a
-	// newly created PVC; an existing one must be remediated by hand (confirm it is
-	// the right PVC before replacing it).
-	const destRemediation = "; the existing destination PVC's storage class cannot be changed in place, so remediate it by hand (confirm it's the right PVC before replacing it) before retrying"
 
 	var hints []string
 	for _, name := range missing {
@@ -998,6 +1029,40 @@ func storageClassHint(ctx context.Context, c client.Client, pvcs map[string]*cor
 		} else {
 			hints = append(hints, fmt.Sprintf("PVC %q requests storage class %s which does not exist; the cluster defines: %s",
 				name, class, strings.Join(available, ", ")))
+		}
+	}
+	return strings.Join(hints, "; ")
+}
+
+// storageClassHintWithoutList builds guidance when the storage classes can't be
+// listed (typically a namespace-scoped caller without cluster-scoped list
+// permission). Without the list it can neither confirm the requested class is
+// missing nor name alternatives, so it flags the class as unverifiable and, for
+// the destination PVC, gates the destructive recovery (recreating or replacing
+// the PVC) on the caller first confirming the class is actually missing. requested
+// maps each still-unbound PVC name to the non-empty class it requests.
+func storageClassHintWithoutList(requested map[string]string, destPVCName string, downloadOnly bool) string {
+	names := make([]string, 0, len(requested))
+	for name := range requested {
+		names = append(names, name)
+	}
+	sort.Strings(names)
+
+	const unverifiable = ", which may not exist on the cluster (couldn't list storage classes to confirm; the caller may lack permission)"
+
+	var hints []string
+	for _, name := range names {
+		class := fmt.Sprintf("%q", requested[name])
+		switch {
+		case name == destPVCName && downloadOnly:
+			hints = append(hints, fmt.Sprintf("destination PVC %q requests storage class %s%s; in --download-only mode crane doesn't create the destination PVC, so --dest-storage-class won't help; it reuses the pre-created PVC — first confirm whether that class exists, and only if it is missing recreate it from its manifest with a valid class (make sure you delete the broken destination PVC, not another one)",
+				name, class, unverifiable))
+		case name == destPVCName:
+			hints = append(hints, fmt.Sprintf("destination PVC %q requests storage class %s%s; for a full indirect transfer, first confirm whether that class exists, and only if it is missing re-run with --dest-storage-class set to an existing class%s",
+				name, class, unverifiable, destRemediation))
+		default:
+			hints = append(hints, fmt.Sprintf("PVC %q requests storage class %s%s",
+				name, class, unverifiable))
 		}
 	}
 	return strings.Join(hints, "; ")
