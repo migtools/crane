@@ -14,6 +14,44 @@ crane apply [stage...] [flags]
 
 Kustomize is embedded directly in the Crane binary (via the krusty API), so no external `kubectl` dependency is needed.
 
+### Progress and Reporting
+
+`crane apply` writes a banner, three-phase progress display, and a summary to stderr so the terminal always shows what is happening:
+
+```text
+crane apply
+transform-dir: /path/transform
+output-dir:    /path/output
+mode:          final selected stage → 30_LastPlugin
+
+[1/3] kubectl kustomize (stage 30_LastPlugin) ...
+[1/3] kubectl kustomize (stage 30_LastPlugin) ... ok
+[2/3] Writing bundle ...
+[2/3] Writing bundle ... /path/output/output.yaml
+[3/3] Splitting multi-doc YAML into resource files ...
+[3/3] Splitting multi-doc YAML into resource files ... 42 resources
+
+Summary
+-------
+output:            /path/output/output.yaml
+resources dir:     /path/output/resources/
+resources written: 42
+duration:          3s
+Done.
+```
+
+| Field | Description |
+|-------|-------------|
+| `transform-dir` | Absolute path to the transform directory |
+| `output-dir` | Absolute path to the output directory |
+| `mode` | The final selected stage that kustomize built |
+| `output` | Path to the consolidated multi-document YAML bundle |
+| `resources dir` | Directory containing individual per-resource YAML files |
+| `resources written` | Count of resource files successfully written to disk |
+| `duration` | Total wall-clock time for the apply run |
+
+Per-resource detail (each file written or skipped) is available at `--debug` verbosity.
+
 ## Flags
 
 | Flag | Short | Default | Description |

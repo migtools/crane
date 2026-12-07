@@ -295,12 +295,28 @@ See [transform command reference](./commands/transform.md) for all options.
 crane apply
 ```
 
-Example output (abbreviated):
+Example output:
 
 ```text
-INFO[0000] Applying all stages...
-INFO[0000] Applying final stage: 10_KubernetesPlugin
-INFO[0000] Successfully applied final stage to .../output/output.yaml
+crane apply
+transform-dir: .../transform
+output-dir:    .../output
+mode:          final selected stage → 10_KubernetesPlugin
+
+[1/3] kubectl kustomize (stage 10_KubernetesPlugin) ...
+[1/3] kubectl kustomize (stage 10_KubernetesPlugin) ... ok
+[2/3] Writing bundle ...
+[2/3] Writing bundle ... .../output/output.yaml
+[3/3] Splitting multi-doc YAML into resource files ...
+[3/3] Splitting multi-doc YAML into resource files ... 42 resources
+
+Summary
+-------
+output:            .../output/output.yaml
+resources dir:     .../output/resources/
+resources written: 42
+duration:          3s
+Done.
 ```
 
 This produces:
