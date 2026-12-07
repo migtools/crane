@@ -48,7 +48,7 @@ Done.
 | `output` | Path to the consolidated multi-document YAML bundle |
 | `resources dir` | Directory containing individual per-resource YAML files |
 | `resources written` | Count of resource files successfully written to disk |
-| `duration` | Total wall-clock time for the apply run |
+| `duration` | Elapsed time for the build, bundle-writing, and resource-splitting phases |
 
 Per-resource detail (each file written or skipped) is available at `--debug` verbosity.
 
