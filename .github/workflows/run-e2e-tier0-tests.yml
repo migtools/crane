@@ -22,10 +22,10 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Detect shipwright-labeled tests
+      - name: Detect tier0 shipwright-labeled tests
         id: detect
         run: |
-          if grep -REqi 'Label\([^)]*shipwright' e2e-tests/tests; then
+          if grep -REqi 'Label\([^)]*shipwright' e2e-tests/tests/tier0; then
             echo "has_shipwright_tests=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_shipwright_tests=false" >> "$GITHUB_OUTPUT"
@@ -44,7 +44,7 @@ jobs:
     uses: ./.github/workflows/reusable-e2e-tier-tests.yml
     with:
       checkout_ref: ${{ github.sha }}
-      label_filter: shipwright
+      label_filter: "tier0 && shipwright"
       install_shipwright: true
 
   notify-on-nightly-failure:
