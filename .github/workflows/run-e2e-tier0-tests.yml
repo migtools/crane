@@ -25,7 +25,7 @@ jobs:
       - name: Detect shipwright-labeled tests
         id: detect
         run: |
-          if grep -REq 'Label\([^)]*shipwright' e2e-tests/tests; then
+          if grep -REqi 'Label\([^)]*shipwright' e2e-tests/tests; then
             echo "has_shipwright_tests=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_shipwright_tests=false" >> "$GITHUB_OUTPUT"
@@ -34,7 +34,7 @@ jobs:
   run-e2e:
     uses: ./.github/workflows/reusable-e2e-tier-tests.yml
     with:
-      checkout_ref: ${{ github.ref_name }}
+      checkout_ref: ${{ github.sha }}
       label_filter: "tier0 && !shipwright"
 
   # Tekton/Shipwright are only installed for the dedicated shipwright tests.
@@ -43,7 +43,7 @@ jobs:
     if: needs.detect-shipwright-tests.outputs.has_shipwright_tests == 'true'
     uses: ./.github/workflows/reusable-e2e-tier-tests.yml
     with:
-      checkout_ref: ${{ github.ref_name }}
+      checkout_ref: ${{ github.sha }}
       label_filter: shipwright
       install_shipwright: true
 

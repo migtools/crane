@@ -40,7 +40,7 @@ jobs:
           # Detect them in the checked-out tree so full runs add the dedicated
           # job only once such tests exist, and focused runs can route to it.
           has_shipwright_tests=false
-          if grep -REq 'Label\([^)]*shipwright' e2e-tests/tests 2>/dev/null; then
+          if grep -REqi 'Label\([^)]*shipwright' e2e-tests/tests 2>/dev/null; then
             has_shipwright_tests=true
           fi
           shipwright_touched=false
@@ -93,10 +93,12 @@ jobs:
               e2e-tests/tests/tier0/*_test.go|e2e-tests/tests/tier1/*_test.go)
                 has_tests=true
                 test_files="${test_files}${file}"$'\n'
-                if grep -Eq 'Label\([^)]*shipwright' "$file"; then
+                # Every changed tier file stays in the generic focus list, even
+                # when it also has shipwright specs. The generic command filters
+                # those out with !shipwright so mixed files don't lose coverage.
+                generic_test_files="${generic_test_files}${file}"$'\n'
+                if grep -Eqi 'Label\([^)]*shipwright' "$file"; then
                   shipwright_test_files="${shipwright_test_files}${file}"$'\n'
-                else
-                  generic_test_files="${generic_test_files}${file}"$'\n'
                 fi
                 if [ "$file" = "e2e-tests/tests/tier0/e2e_suite_test.go" ] || [ "$file" = "e2e-tests/tests/tier1/e2e_suite_test.go" ]; then
                   suite_file_changed=true
@@ -298,7 +300,7 @@ jobs:
 
       - name: Run tier1 e2e tests (indirect)
         run: |
-          ginkgo run -v -r --procs=4 --timeout=90m --label-filter="tier1" e2e-tests/tests -- \
+          ginkgo run -v -r --procs=4 --timeout=90m --label-filter="tier1 && !shipwright" e2e-tests/tests -- \
             --k8sdeploy-bin=k8sdeploy \
             --crane-bin=${{ github.workspace }}/crane \
             --source-context=src \
@@ -475,7 +477,7 @@ jobs:
           FOCUS_FILE_REGEX: ${{ needs.detect-changes.outputs.focus_file_regex }}
           PLUGIN_DIR: ${{ steps.openshift_plugin.outputs.plugin_dir }}
         run: |
-          ginkgo run -v -r --procs=4 --timeout=90m --focus-file="$FOCUS_FILE_REGEX" "$E2E_SUITE_DIR" -- \
+          ginkgo run -v -r --procs=4 --timeout=90m --label-filter="!shipwright" --focus-file="$FOCUS_FILE_REGEX" "$E2E_SUITE_DIR" -- \
             --k8sdeploy-bin=k8sdeploy \
             --crane-bin=$CRANE_BIN \
             --source-context=src \

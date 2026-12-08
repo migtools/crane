@@ -13,7 +13,7 @@ jobs:
     uses: ./.github/workflows/reusable-e2e-tier-tests.yml
     with:
       checkout_ref: release-0.11
-      label_filter: tier1
+      label_filter: "tier1 && !shipwright"
 
   notify-on-nightly-failure:
     needs: run-e2e

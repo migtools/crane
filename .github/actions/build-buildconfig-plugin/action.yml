@@ -6,14 +6,20 @@ inputs:
     description: Directory where the plugin binary is written
     required: true
   ref:
-    description: Explicit plugin branch to check out. Defaults to the PR head branch, then the PR base branch, then the plugin default branch.
+    description: Explicit plugin branch, tag, or commit SHA to build. Defaults to the PR head branch, then the PR base branch, then the plugin default branch.
     required: false
     default: ""
+
+outputs:
+  revision:
+    description: Resolved plugin commit SHA
+    value: ${{ steps.build.outputs.revision }}
 
 runs:
   using: composite
   steps:
     - name: Clone and build BuildConfig to Shipwright plugin
+      id: build
       shell: bash
       env:
         PLUGIN_DIR: ${{ inputs.plugin_dir }}
@@ -24,17 +30,22 @@ runs:
         checkout_dir="${RUNNER_TEMP}/crane-plugin-buildconfig-to-builds"
         rm -rf "$checkout_dir"
 
-        branch=""
         if [ -n "$PLUGIN_REF" ]; then
-          if ! git ls-remote --exit-code --heads "$plugin_url" "refs/heads/${PLUGIN_REF}" >/dev/null 2>&1; then
-            echo "::error::BuildConfig plugin branch '${PLUGIN_REF}' not found in ${plugin_url}"
+          # Explicit revision (branch, tag, or commit). Fetch it directly so an
+          # unmerged plugin commit can be pinned, then check out FETCH_HEAD.
+          echo "==> Fetching BuildConfig plugin revision '${PLUGIN_REF}'"
+          git init -q "$checkout_dir"
+          git -C "$checkout_dir" remote add origin "$plugin_url"
+          if ! git -C "$checkout_dir" fetch --depth=1 origin "$PLUGIN_REF"; then
+            echo "::error::BuildConfig plugin revision '${PLUGIN_REF}' could not be fetched from ${plugin_url}"
             exit 1
           fi
-          branch="$PLUGIN_REF"
+          git -C "$checkout_dir" checkout --detach FETCH_HEAD
         else
           # Prefer the branch under test, then the PR target branch. This keeps
           # release branches paired with the matching plugin release instead of
           # always testing against the plugin's latest default branch.
+          branch=""
           for candidate in "${GITHUB_HEAD_REF:-}" "${GITHUB_BASE_REF:-}"; do
             [ -z "$candidate" ] && continue
             if git ls-remote --exit-code --heads "$plugin_url" "refs/heads/${candidate}" >/dev/null 2>&1; then
@@ -42,15 +53,19 @@ runs:
               break
             fi
           done
+
+          if [ -n "$branch" ]; then
+            echo "==> Building BuildConfig plugin from branch '${branch}'"
+            git clone --depth=1 --branch "$branch" "$plugin_url" "$checkout_dir"
+          else
+            echo "==> No matching plugin branch for '${GITHUB_HEAD_REF:-}/${GITHUB_BASE_REF:-}'; using the default branch"
+            git clone --depth=1 "$plugin_url" "$checkout_dir"
+          fi
         fi
 
-        if [ -n "$branch" ]; then
-          echo "==> Building BuildConfig plugin from branch '${branch}'"
-          git clone --depth=1 --branch "$branch" "$plugin_url" "$checkout_dir"
-        else
-          echo "==> No matching plugin branch for '${GITHUB_HEAD_REF:-}/${GITHUB_BASE_REF:-}'; using the default branch"
-          git clone --depth=1 "$plugin_url" "$checkout_dir"
-        fi
+        resolved_revision="$(git -C "$checkout_dir" rev-parse HEAD)"
+        echo "==> Resolved plugin revision: ${resolved_revision}"
+        echo "revision=${resolved_revision}" >> "$GITHUB_OUTPUT"
 
         mkdir -p "$PLUGIN_DIR"
         echo "==> Building plugin..."
