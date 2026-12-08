@@ -43,7 +43,7 @@ jobs:
           # Detect them in the checked-out tree so full runs add the dedicated
           # job only once such tests exist, and focused runs can route to it.
           has_shipwright_tests=false
-          if grep -REqi 'Label\([^)]*shipwright' e2e-tests/tests 2>/dev/null; then
+          if bash hack/e2e-shipwright-label.sh e2e-tests/tests; then
             has_shipwright_tests=true
           fi
           shipwright_touched=false
@@ -101,7 +101,7 @@ jobs:
                 # when it also has shipwright specs. The generic command filters
                 # those out with !shipwright so mixed files don't lose coverage.
                 generic_test_files="${generic_test_files}${file}"$'\n'
-                if grep -Eqi 'Label\([^)]*shipwright' "$file"; then
+                if bash hack/e2e-shipwright-label.sh "$file"; then
                   shipwright_test_files="${shipwright_test_files}${file}"$'\n'
                 fi
                 if [ "$file" = "e2e-tests/tests/tier0/e2e_suite_test.go" ] || [ "$file" = "e2e-tests/tests/tier1/e2e_suite_test.go" ]; then

@@ -25,7 +25,7 @@ jobs:
       - name: Detect tier0 shipwright-labeled tests
         id: detect
         run: |
-          if grep -REqi 'Label\([^)]*shipwright' e2e-tests/tests/tier0; then
+          if bash hack/e2e-shipwright-label.sh e2e-tests/tests/tier0; then
             echo "has_shipwright_tests=true" >> "$GITHUB_OUTPUT"
           else
             echo "has_shipwright_tests=false" >> "$GITHUB_OUTPUT"
