@@ -85,6 +85,10 @@ var _ = Describe("BuildConfig to Shipwright conversion", func() {
 			ExportDir:    paths.ExportDir,
 			TransformDir: paths.TransformDir,
 			PluginDir:    config.PluginDir,
+			// The OpenShift plugin whiteouts any resource with kind "Build",
+			// regardless of API group, which removes the Shipwright Build
+			// produced by the BuildConfig plugin. Skip it for this scenario.
+			SkipPlugins: []string{"OpenShiftPlugin"},
 		}
 		applyOpts := ApplyOptions{
 			TransformDir: paths.TransformDir,
