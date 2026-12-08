@@ -97,18 +97,17 @@ var _ = Describe("Indirect transfer reports mover pod startup diagnostics when t
 				"diagnostics should surface the ProvisioningFailed event from the provisioner")
 
 			By("Verify the storage-class remediation hint is emitted")
-			// crane lists StorageClasses, confirms the bogus class is absent, and
-			// emits a hint that asserts its absence and points at --dest-storage-class.
-			// This holds for both the cluster-admin runner and the namespace-scoped
-			// runner on the clusters under test: both OCP (confirmed in CI, user "dev")
-			// and the admin path can enumerate StorageClasses, so crane produces the
-			// confirmed wording ("which does not exist") rather than a hedged fallback.
+			// The phrasing depends on whether the runner can list cluster-scoped
+			// StorageClasses ("does not exist" when it can, "may not exist" when it
+			// can't), so assert only the parts common to both branches.
 			Expect(output).To(ContainSubstring("hint:"),
 				"diagnostics should include a remediation hint")
+			Expect(output).To(ContainSubstring(fmt.Sprintf("requests storage class %q", bogusDestStorageClass)),
+				"the hint should name the destination PVC's missing storage class")
 			Expect(output).To(ContainSubstring("--dest-storage-class"),
-				"for a full indirect transfer the hint should still point at --dest-storage-class")
-			Expect(output).To(ContainSubstring("which does not exist"),
-				"crane can list storage classes and confirm the bogus class is missing, so the hint should assert its absence")
+				"for a full indirect transfer the hint should point at --dest-storage-class")
+			Expect(output).To(ContainSubstring("for a full indirect transfer"),
+				"the hint should frame the remediation for a full indirect transfer")
 
 			By("Wait for the ephemeral indirect-transfer pods to be cleaned up after the failure")
 			// crane's deferred cleanup runs on failure too, so the mover pods it
