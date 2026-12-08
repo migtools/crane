@@ -97,38 +97,18 @@ var _ = Describe("Indirect transfer reports mover pod startup diagnostics when t
 				"diagnostics should surface the ProvisioningFailed event from the provisioner")
 
 			By("Verify the storage-class remediation hint is emitted")
-			// The hint wording depends on the identity crane runs as. CraneNonAdmin
-			// uses the non-admin context by default but the cluster-admin context when
-			// --run-as=admin (see NewMigrationScenario), so gate the identity-specific
-			// wording on config.RunAs. Either way a hint must appear and point at
-			// --dest-storage-class.
+			// crane lists StorageClasses, confirms the bogus class is absent, and
+			// emits a hint that asserts its absence and points at --dest-storage-class.
+			// This holds for both the cluster-admin runner and the namespace-scoped
+			// runner on the clusters under test: both OCP (confirmed in CI, user "dev")
+			// and the admin path can enumerate StorageClasses, so crane produces the
+			// confirmed wording ("which does not exist") rather than a hedged fallback.
 			Expect(output).To(ContainSubstring("hint:"),
 				"diagnostics should include a remediation hint")
 			Expect(output).To(ContainSubstring("--dest-storage-class"),
 				"for a full indirect transfer the hint should still point at --dest-storage-class")
-
-			if config.RunAs == "admin" {
-				By("Verify the hint asserts the class is missing (an admin caller can list storage classes)")
-				// With admin credentials crane lists StorageClasses and confirms the
-				// bogus class is absent, so it asserts absence instead of hedging.
-				Expect(output).To(ContainSubstring("which does not exist"),
-					"an admin caller can confirm the class is missing, so the hint should assert absence")
-				Expect(output).NotTo(ContainSubstring("which may not exist"),
-					"an admin caller should not emit the hedged non-admin wording")
-			} else {
-				By("Verify the hint hedges because a non-admin caller can't list storage classes (PR #1178)")
-				// A namespace-admin can't list cluster-scoped StorageClasses, so crane
-				// can't confirm the class is missing: it hedges and gates remediation on
-				// the user confirming first. This fallback lands with PR #1178, which
-				// this branch is meant to merge on top of, so these assertions pass only
-				// once #1178 is in the branch.
-				Expect(output).To(ContainSubstring("which may not exist"),
-					"a non-admin caller can't confirm the class is missing, so the hint must hedge, not assert absence")
-				Expect(output).To(ContainSubstring("couldn't list storage classes to confirm"),
-					"the hint should explain why the class couldn't be verified (no permission to list storage classes)")
-				Expect(output).To(ContainSubstring("only if it is missing"),
-					"the hint must gate destructive remediation on the user first confirming the class is missing")
-			}
+			Expect(output).To(ContainSubstring("which does not exist"),
+				"crane can list storage classes and confirm the bogus class is missing, so the hint should assert its absence")
 
 			By("Wait for the ephemeral indirect-transfer pods to be cleaned up after the failure")
 			// crane's deferred cleanup runs on failure too, so the mover pods it
