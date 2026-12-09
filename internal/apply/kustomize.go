@@ -27,6 +27,13 @@ type KustomizeApplier struct {
 	Ordered           bool // Enable ordered resource filenames with dependency-aware prefixes
 }
 
+type ApplyResult struct{
+    FinalStage   string   
+    BundlePath   string   
+    ResourceDir  string   
+    FilesWritten int      
+}
+
 // ApplySingleStage applies a single transform stage to produce output
 func (k *KustomizeApplier) ApplySingleStage(stageName string) error {
 	if k.Log == nil {
@@ -53,7 +60,7 @@ func (k *KustomizeApplier) ApplySingleStage(stageName string) error {
 	}
 
 	// Run kustomize build
-	k.Log.Infof("Building stage: %s", stageName)
+	k.Log.Debugf("Building stage: %s", stageName)
 	output, err := k.runKustomizeBuild(stageDir)
 	if err != nil {
 		k.Log.Debugf("Kustomize build failed for stage %s: %v", stageName, err)
@@ -81,72 +88,98 @@ func (k *KustomizeApplier) ApplySingleStage(stageName string) error {
 		return fmt.Errorf("failed to write output file: %w", err)
 	}
 
-	k.Log.Infof("Successfully applied stage %s to %s", stageName, outputPath)
+	k.Log.Debugf("Successfully applied stage %s to %s", stageName, outputPath)
 	return nil
 }
 
-// ApplyMultiStage applies a multi-stage transform pipeline
-func (k *KustomizeApplier) ApplyMultiStage(stageSelector internalTransform.StageSelector) error {
+// ResolveLastStage discovers stages, applies the selector, and returns the final selected stage.
+func (k *KustomizeApplier) ResolveLastStage(selector internalTransform.StageSelector) (internalTransform.Stage, error) {
 	if k.Log == nil {
 		k.Log = logrus.StandardLogger()
 	}
-	// Discover stages
 	stages, err := internalTransform.DiscoverStages(k.TransformDir)
 	if err != nil {
 		k.Log.Debugf("Failed to discover stages in %s: %v", k.TransformDir, err)
-		return fmt.Errorf("failed to discover stages: %w", err)
+		return internalTransform.Stage{}, fmt.Errorf("failed to discover stages: %w", err)
 	}
-
-	// Filter stages
-	selectedStages := internalTransform.FilterStages(stages, stageSelector)
-	if len(selectedStages) == 0 {
+	selected := internalTransform.FilterStages(stages, selector)
+	if len(selected) == 0 {
 		k.Log.Debugf("No stages found matching selector in %s", k.TransformDir)
-		return fmt.Errorf("no stages found matching selector")
+		return internalTransform.Stage{}, fmt.Errorf("no stages found matching selector")
 	}
+	return selected[len(selected)-1], nil
+}
 
-	// Get the last (final) stage
-	lastStage := selectedStages[len(selectedStages)-1]
-
-	k.Log.Infof("Applying final stage: %s", lastStage.DirName)
-
-	// Run kustomize build on the last stage
-	output, err := k.runKustomizeBuild(lastStage.Path)
+// BuildStage runs kustomize on the given stage and optionally filters cluster-scoped resources.
+func (k *KustomizeApplier) BuildStage(stage internalTransform.Stage) ([]byte, error) {
+	if k.Log == nil {
+		k.Log = logrus.StandardLogger()
+	}
+	output, err := k.runKustomizeBuild(stage.Path)
 	if err != nil {
-		k.Log.Debugf("Kustomize build failed for stage %s: %v", lastStage.DirName, err)
-		return fmt.Errorf("kustomize build failed for stage %s: %w", lastStage.DirName, err)
+		k.Log.Debugf("Kustomize build failed for stage %s: %v", stage.DirName, err)
+		return nil, fmt.Errorf("kustomize build failed for stage %s: %w", stage.DirName, err)
 	}
-
-	// Filter cluster-scoped resources if requested
 	if k.SkipClusterScoped {
 		output, err = k.filterClusterScopedResources(output)
 		if err != nil {
-			k.Log.Debugf("Failed to filter cluster-scoped resources in stage %s: %v", lastStage.DirName, err)
-			return fmt.Errorf("failed to filter cluster-scoped resources: %w", err)
+			k.Log.Debugf("Failed to filter cluster-scoped resources in stage %s: %v", stage.DirName, err)
+			return nil, fmt.Errorf("failed to filter cluster-scoped resources: %w", err)
 		}
 	}
+	return output, nil
+}
 
-	// Write to output.yaml (single file with all resources)
+// WriteBundle writes the consolidated multi-document YAML to output/output.yaml and returns its path.
+func (k *KustomizeApplier) WriteBundle(yamlData []byte) (string, error) {
+	if k.Log == nil {
+		k.Log = logrus.StandardLogger()
+	}
 	outputPath := filepath.Join(k.OutputDir, "output.yaml")
 	if err := os.MkdirAll(k.OutputDir, 0700); err != nil {
 		k.Log.Debugf("Failed to create output directory %s: %v", k.OutputDir, err)
-		return fmt.Errorf("failed to create output directory: %w", err)
+		return "", fmt.Errorf("failed to create output directory: %w", err)
 	}
-
-	if err := os.WriteFile(outputPath, output, 0644); err != nil {
+	if err := os.WriteFile(outputPath, yamlData, 0644); err != nil {
 		k.Log.Debugf("Failed to write output file %s: %v", outputPath, err)
-		return fmt.Errorf("failed to write output file: %w", err)
+		return "", fmt.Errorf("failed to write output file: %w", err)
+	}
+	return outputPath, nil
+}
+
+// ApplyMultiStage applies a multi-stage transform pipeline
+func (k *KustomizeApplier) ApplyMultiStage(stageSelector internalTransform.StageSelector) (ApplyResult, error) {
+	if k.Log == nil {
+		k.Log = logrus.StandardLogger()
+	}
+	lastStage, err := k.ResolveLastStage(stageSelector)
+	if err != nil {
+		return ApplyResult{}, err
+	}
+	k.Log.Debugf("Applying final stage: %s", lastStage.DirName)
+
+	output, err := k.BuildStage(lastStage)
+	if err != nil {
+		return ApplyResult{}, err
 	}
 
-	k.Log.Infof("Successfully applied final stage to %s", outputPath)
+	bundlePath, err := k.WriteBundle(output)
+	if err != nil {
+		return ApplyResult{}, err
+	}
 
-	// Split into individual resource files organized by namespace
-	// This creates output/resources/<namespace>/<Kind>_<namespace>_<name>.yaml
-	if err := k.splitMultiDocYAMLToFiles(output); err != nil {
+	count, err := k.SplitToFiles(output)
+	if err != nil {
 		k.Log.Debugf("Failed to split output into individual files: %v", err)
-		return fmt.Errorf("failed to split output into individual files: %w", err)
+		return ApplyResult{}, fmt.Errorf("failed to split output into individual files: %w", err)
 	}
 
-	return nil
+	return ApplyResult{
+		FinalStage:   lastStage.DirName,
+		BundlePath:   bundlePath,
+		ResourceDir:  filepath.Join(k.OutputDir, "resources"),
+		FilesWritten: count,
+	}, nil
 }
 
 // runKustomizeBuild runs embedded kustomize on a directory
@@ -205,7 +238,7 @@ func (k *KustomizeApplier) filterClusterScopedResources(yamlData []byte) ([]byte
 		}
 
 		if u.GetNamespace() == "" {
-			k.Log.Infof("Skipping cluster-scoped resource %s/%s (--skip-cluster-scoped)", u.GetKind(), u.GetName())
+			k.Log.Debugf("Skipping cluster-scoped resource %s/%s (--skip-cluster-scoped)", u.GetKind(), u.GetName())
 			continue
 		}
 
@@ -219,12 +252,14 @@ func (k *KustomizeApplier) filterClusterScopedResources(yamlData []byte) ([]byte
 	return result.Bytes(), nil
 }
 
-// splitMultiDocYAMLToFiles splits a multi-document YAML into individual resource files
-// This maintains backward compatibility with tests/tools expecting separate files
-func (k *KustomizeApplier) splitMultiDocYAMLToFiles(yamlData []byte) error {
+// SplitToFiles splits a multi-document YAML into individual resource files and returns the count written.
+func (k *KustomizeApplier) SplitToFiles(yamlData []byte) (int, error) {
+	if k.Log == nil {
+		k.Log = logrus.StandardLogger()
+	}
 	// Parse multi-document YAML
 	decoder := yamlv3.NewDecoder(strings.NewReader(string(yamlData)))
-
+	var countFile int
 	for {
 		var doc interface{}
 		err := decoder.Decode(&doc)
@@ -233,7 +268,7 @@ func (k *KustomizeApplier) splitMultiDocYAMLToFiles(yamlData []byte) error {
 		}
 		if err != nil {
 			k.Log.Debugf("Failed to decode YAML document: %v", err)
-			return fmt.Errorf("failed to decode YAML document: %w", err)
+			return 0, fmt.Errorf("failed to decode YAML document: %w", err)
 		}
 
 		// Skip empty documents
@@ -248,11 +283,11 @@ func (k *KustomizeApplier) splitMultiDocYAMLToFiles(yamlData []byte) error {
 		encoder.SetIndent(2) // Set 2-space indentation
 		if err := encoder.Encode(doc); err != nil {
 			k.Log.Debugf("Failed to encode YAML document: %v", err)
-			return fmt.Errorf("failed to encode YAML document: %w", err)
+			return 0, fmt.Errorf("failed to encode YAML document: %w", err)
 		}
 		if err := encoder.Close(); err != nil {
 			k.Log.Debugf("Failed to close YAML encoder: %v", err)
-			return fmt.Errorf("failed to close YAML encoder: %w", err)
+			return 0, fmt.Errorf("failed to close YAML encoder: %w", err)
 		}
 		docBytes := buf.Bytes()
 
@@ -260,14 +295,14 @@ func (k *KustomizeApplier) splitMultiDocYAMLToFiles(yamlData []byte) error {
 		jsonData, err := yaml.YAMLToJSON(docBytes)
 		if err != nil {
 			k.Log.Debugf("Failed to convert YAML to JSON: %v", err)
-			return fmt.Errorf("failed to convert YAML to JSON: %w", err)
+			return 0, fmt.Errorf("failed to convert YAML to JSON: %w", err)
 		}
 
 		// Unmarshal into unstructured to get resource identity
 		u := unstructured.Unstructured{}
 		if err := u.UnmarshalJSON(jsonData); err != nil {
 			k.Log.Debugf("Failed to unmarshal resource: %v", err)
-			return fmt.Errorf("failed to unmarshal resource: %w", err)
+			return 0, fmt.Errorf("failed to unmarshal resource: %w", err)
 		}
 
 		// Generate filename: Kind_namespace_name.yaml
@@ -290,7 +325,7 @@ func (k *KustomizeApplier) splitMultiDocYAMLToFiles(yamlData []byte) error {
 
 		if err := os.MkdirAll(resourceDir, 0700); err != nil {
 			k.Log.Debugf("Failed to create resource directory %s: %v", resourceDir, err)
-			return fmt.Errorf("failed to create resource directory %s: %w", resourceDir, err)
+			return 0, fmt.Errorf("failed to create resource directory %s: %w", resourceDir, err)
 		}
 
 		// Write individual file - use ordered filename if requested
@@ -304,11 +339,11 @@ func (k *KustomizeApplier) splitMultiDocYAMLToFiles(yamlData []byte) error {
 
 		if err := os.WriteFile(filePath, docBytes, 0644); err != nil {
 			k.Log.Debugf("Failed to write resource file %s: %v", filePath, err)
-			return fmt.Errorf("failed to write resource file %s: %w", filePath, err)
+			return 0,fmt.Errorf("failed to write resource file %s: %w", filePath, err)
 		}
-
 		k.Log.Debugf("Wrote resource file: %s", filePath)
+		countFile++
 	}
 
-	return nil
+	return countFile, nil
 }
