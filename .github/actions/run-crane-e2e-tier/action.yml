@@ -53,6 +53,14 @@ inputs:
     description: Path to local rclone.conf file for indirect transfer
     required: false
     default: ""
+  install_shipwright:
+    description: Install Tekton/Shipwright and build the BuildConfig-to-Shipwright plugin (only needed for shipwright-labeled tests)
+    required: false
+    default: "false"
+  plugin_ref:
+    description: Explicit crane-plugin-buildconfig-to-builds branch (defaults to the PR head/base branch or the plugin default branch)
+    required: false
+    default: ""
 
 runs:
   using: composite
@@ -65,6 +73,13 @@ runs:
         create_users: ${{ inputs.create_users }}
         src_user: ${{ inputs.src_user }}
         tgt_user: ${{ inputs.tgt_user }}
+
+    - name: Setup BuildConfig CRD and Shipwright
+      if: inputs.install_shipwright == 'true'
+      uses: ./.github/actions/setup-shipwright-buildconfig
+      with:
+        source_context: ${{ inputs.source_context }}
+        target_context: ${{ inputs.target_context }}
 
     - name: Setup Python
       uses: actions/setup-python@v5
@@ -104,6 +119,13 @@ runs:
     - name: Build OpenShift plugin
       id: openshift_plugin
       uses: ./.github/actions/build-openshift-plugin
+
+    - name: Build BuildConfig to Shipwright plugin
+      if: inputs.install_shipwright == 'true'
+      uses: ./.github/actions/build-buildconfig-plugin
+      with:
+        plugin_dir: ${{ steps.openshift_plugin.outputs.plugin_dir }}
+        ref: ${{ inputs.plugin_ref }}
 
     - name: Run crane e2e tests
       shell: bash
