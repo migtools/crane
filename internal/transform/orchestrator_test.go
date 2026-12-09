@@ -198,7 +198,7 @@ resources: []
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := o.RunMultiStage(tt.selector)
+			_, err := o.RunMultiStage(tt.selector)
 
 			if tt.expectError {
 				if err == nil {
@@ -293,7 +293,7 @@ resources:
 		Stages: []string{"20_OpenshiftPlugin"},
 	}
 
-	err = o.RunMultiStage(selector)
+	_, err = o.RunMultiStage(selector)
 
 	// Should error because stage 20 doesn't exist in transform dir
 	if err == nil {
@@ -711,7 +711,7 @@ resources: []
 
 	// Execute multi-stage pipeline
 	selector := StageSelector{} // Select all stages
-	if err := o.RunMultiStage(selector); err != nil {
+	if _, err := o.RunMultiStage(selector); err != nil {
 		t.Fatalf("RunMultiStage failed: %v", err)
 	}
 
@@ -1543,7 +1543,7 @@ data:
 	// Test 1: No stages found
 	t.Run("no stages found", func(t *testing.T) {
 		selector := StageSelector{} // Select all stages
-		err := o.RunMultiStage(selector)
+		_, err := o.RunMultiStage(selector)
 
 		if err == nil {
 			t.Fatal("Expected error when no stages exist, but RunMultiStage succeeded")
@@ -1577,7 +1577,7 @@ resources:
 		}
 
 		selector := StageSelector{}
-		if err := o.RunMultiStage(selector); err != nil {
+		if _, err := o.RunMultiStage(selector); err != nil {
 			t.Fatalf("RunMultiStage failed unexpectedly: %v", err)
 		}
 
@@ -1734,7 +1734,7 @@ resources:
 	}
 
 	selector := StageSelector{} // Run all stages
-	if err := o.RunMultiStage(selector); err != nil {
+	if _, err := o.RunMultiStage(selector); err != nil {
 		t.Fatalf("RunMultiStage failed: %v", err)
 	}
 
@@ -2121,7 +2121,7 @@ func TestExecuteStage_FailsEarlyForPVCRenameConflict(t *testing.T) {
 				OptionalFlags: map[string]string{"pvc-rename-map": tt.pvcRenameMap},
 			}
 
-			err := orchestrator.executeStage(
+			_, _, err := orchestrator.executeStage(
 				Stage{PluginName: "KubernetesPlugin", DirName: "10_KubernetesPlugin"},
 				tt.resources,
 				[]cranelib.Plugin{&kubernetesplugin.KubernetesTransformPlugin{}},
@@ -2163,7 +2163,7 @@ func TestExecuteStage_PVCRenameIgnoresOwnedPVCWithIncludeOnly(t *testing.T) {
 	}
 	stage := Stage{PluginName: "KubernetesPlugin", DirName: "10_KubernetesPlugin"}
 
-	if err := orchestrator.executeStage(stage, resources, []cranelib.Plugin{plugin}); err != nil {
+	if _, _, err := orchestrator.executeStage(stage, resources, []cranelib.Plugin{plugin}); err != nil {
 		t.Fatalf("executeStage() returned error: %v", err)
 	}
 
