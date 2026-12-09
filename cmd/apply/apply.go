@@ -166,6 +166,7 @@ func (o *Options) run() error {
 			log.Debugf("Output directory %q already exists; use --overwrite to replace it", outputDir)
 			return fmt.Errorf("output directory %q already exists; use --overwrite to replace it", outputDir)
 		}
+		fmt.Fprintf(o.ErrOut, "Clearing output directory %s ...\n", outputDir)
 		if err := os.RemoveAll(outputDir); err != nil {
 			log.Errorf("Failed to clear output directory %q: %v", outputDir, err)
 			return fmt.Errorf("failed to clear output directory: %w", err)
@@ -252,7 +253,7 @@ func (o *Options) run() error {
 	phases.Start(fmt.Sprintf("kubectl kustomize (stage %s)", lastStage.DirName))
 	output, err := applier.BuildStage(lastStage)
 	if err != nil {
-		log.Errorf("Kustomize build failed: %v", err)
+		log.Debugf("Kustomize build failed: %v", err)
 		return phases.Fail(err, "kustomize build failed")
 	}
 	phases.End("ok", "")
@@ -261,7 +262,7 @@ func (o *Options) run() error {
 	phases.Start("Writing bundle")
 	bundlePath, err := applier.WriteBundle(output)
 	if err != nil {
-		log.Errorf("Failed to write bundle: %v", err)
+		log.Debugf("Failed to write bundle: %v", err)
 		return phases.Fail(err, "failed to write bundle")
 	}
 	phases.End(bundlePath, "")
@@ -270,17 +271,25 @@ func (o *Options) run() error {
 	phases.Start("Splitting multi-doc YAML into resource files")
 	count, err := applier.SplitToFiles(output)
 	if err != nil {
-		log.Errorf("Failed to split YAML into resource files: %v", err)
+		log.Debugf("Failed to split YAML into resource files: %v", err)
 		return phases.Fail(err, "failed to split YAML")
 	}
 	phases.End(fmt.Sprintf("%d resources", count), "")
 
-	cli.PrintSummary(o.ErrOut, []cli.OutputField{
+	summaryFields := []cli.OutputField{
 		{Label: "output", Value: bundlePath},
-		{Label: "resources dir", Value: filepath.Join(outputDir, "resources") + "/"},
-		{Label: "resources written", Value: fmt.Sprintf("%d", count)},
-		{Label: "duration", Value: phases.Elapsed().Round(time.Second).String()},
-	}, true)
+	}
+	if count > 0 {
+		summaryFields = append(summaryFields, cli.OutputField{
+			Label: "resources dir",
+			Value: filepath.Join(outputDir, "resources") + "/",
+		})
+	}
+	summaryFields = append(summaryFields,
+		cli.OutputField{Label: "resources written", Value: fmt.Sprintf("%d", count)},
+		cli.OutputField{Label: "duration", Value: phases.Elapsed().Round(time.Second).String()},
+	)
+	cli.PrintSummary(o.ErrOut, summaryFields, true)
 
 	log.Debugf("Apply complete: stage=%s, files=%d", lastStage.DirName, count)
 	return nil
