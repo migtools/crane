@@ -59,32 +59,25 @@ runs:
         echo "==> Fake BuildConfig CRD installed successfully on source cluster"
         kubectl get crd buildconfigs.build.openshift.io --context ${{ inputs.source_context }}
 
-        echo "==> Creating RBAC permissions for BuildConfig resources..."
+        # The fake CRD is not covered by the aggregated admin role by default.
+        # Aggregate its permissions into admin so E2E scenarios get access
+        # through their namespace-scoped admin RoleBinding, not a cluster-wide
+        # binding to system:authenticated.
+        echo "==> Aggregating BuildConfig permissions into the admin role..."
         kubectl apply --context ${{ inputs.source_context }} -f - <<'EOF'
         apiVersion: rbac.authorization.k8s.io/v1
         kind: ClusterRole
         metadata:
-          name: buildconfig-user
+          name: buildconfig-aggregate-admin
+          labels:
+            rbac.authorization.k8s.io/aggregate-to-admin: "true"
         rules:
         - apiGroups: ["build.openshift.io"]
           resources: ["buildconfigs", "buildconfigs/status"]
           verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-        ---
-        apiVersion: rbac.authorization.k8s.io/v1
-        kind: ClusterRoleBinding
-        metadata:
-          name: buildconfig-user-binding
-        roleRef:
-          apiGroup: rbac.authorization.k8s.io
-          kind: ClusterRole
-          name: buildconfig-user
-        subjects:
-        - kind: Group
-          name: system:authenticated
-          apiGroup: rbac.authorization.k8s.io
         EOF
 
-        echo "==> BuildConfig RBAC permissions created successfully"
+        echo "==> BuildConfig admin aggregation configured successfully"
 
     - name: Install Tekton Pipelines on target cluster
       shell: bash
@@ -147,14 +140,15 @@ runs:
           --filename https://github.com/shipwright-io/build/releases/download/v0.19.0/sample-strategies.yaml
 
         echo "==> Waiting for ClusterBuildStrategies to be available..."
-        sleep 5
+        kubectl wait --for=create clusterbuildstrategy/buildah-shipwright-managed-push \
+          --context ${{ inputs.target_context }} --timeout=60s
 
         echo "==> Installed ClusterBuildStrategies:"
         kubectl get clusterbuildstrategy --context ${{ inputs.target_context }}
 
         echo "==> Creating buildah strategy from buildah-shipwright-managed-push..."
-        kubectl get clusterbuildstrategy buildah-shipwright-managed-push --context ${{ inputs.target_context }} -o yaml | \
-          sed 's/buildah-shipwright-managed-push/buildah/g' | \
+        kubectl get clusterbuildstrategy buildah-shipwright-managed-push --context ${{ inputs.target_context }} -o json | \
+          jq 'del(.metadata.resourceVersion, .metadata.uid, .metadata.creationTimestamp, .metadata.generation, .metadata.managedFields) | .metadata.name = "buildah"' | \
           kubectl apply --context ${{ inputs.target_context }} -f -
         echo "==> buildah strategy created successfully"
 
@@ -179,36 +173,8 @@ runs:
         ]'
         echo "==> buildah strategy patched successfully"
 
-        echo "==> Creating RBAC permissions for Shipwright resources..."
-        kubectl apply --context ${{ inputs.target_context }} -f - <<'EOF'
-        apiVersion: rbac.authorization.k8s.io/v1
-        kind: ClusterRole
-        metadata:
-          name: shipwright-user
-        rules:
-        - apiGroups: ["shipwright.io"]
-          resources: ["builds", "buildruns", "buildstrategies"]
-          verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
-        - apiGroups: ["shipwright.io"]
-          resources: ["builds/status", "buildruns/status"]
-          verbs: ["get", "list", "watch"]
-        - apiGroups: [""]
-          resources: ["serviceaccounts"]
-          verbs: ["get", "list", "create"]
-        ---
-        apiVersion: rbac.authorization.k8s.io/v1
-        kind: ClusterRoleBinding
-        metadata:
-          name: shipwright-user-binding
-        roleRef:
-          apiGroup: rbac.authorization.k8s.io
-          kind: ClusterRole
-          name: shipwright-user
-        subjects:
-        - kind: Group
-          name: system:authenticated
-          apiGroup: rbac.authorization.k8s.io
-        EOF
-
-        echo "==> Shipwright RBAC permissions created successfully"
+        # No cluster-wide binding is created here. The Shipwright release
+        # aggregates its resources into the admin role, and E2E scenarios bind
+        # admin per namespace via SetupActiveKubectlRunners, so missing
+        # namespace permissions are not masked by cluster-wide grants.
         echo "==> Tekton and Shipwright setup complete on target cluster"

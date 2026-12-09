@@ -48,7 +48,7 @@ rules:
 	}
 
 	// Split the multi-doc YAML
-	err := applier.splitMultiDocYAMLToFiles(yamlData)
+	_, err := applier.SplitToFiles(yamlData)
 	if err != nil {
 		t.Fatalf("Failed to split YAML: %v", err)
 	}
@@ -129,7 +129,7 @@ data:
 		Ordered:   true, // Enable ordering for this test
 	}
 
-	err := applier.splitMultiDocYAMLToFiles(yamlData)
+	_, err := applier.SplitToFiles(yamlData)
 	if err != nil {
 		t.Fatalf("Failed to split YAML: %v", err)
 	}
@@ -193,7 +193,7 @@ rules:
 		Ordered:   true, // Enable ordering for this test
 	}
 
-	err := applier.splitMultiDocYAMLToFiles(yamlData)
+	_, err := applier.SplitToFiles(yamlData)
 	if err != nil {
 		t.Fatalf("Failed to split YAML: %v", err)
 	}
@@ -283,7 +283,7 @@ spec:
 		Ordered:   true, // Enable ordering for this test
 	}
 
-	err := applier.splitMultiDocYAMLToFiles(yamlData)
+	_, err := applier.SplitToFiles(yamlData)
 	if err != nil {
 		t.Fatalf("Failed to split YAML: %v", err)
 	}

@@ -186,7 +186,7 @@ func MySQLAuthorsCount(k KubectlRunner, namespace, podName string) (int, error) 
 	if err != nil {
 		return 0, err
 	}
-	count, err := strconv.Atoi(strings.TrimSpace(out))
+	count, err := strconv.Atoi(strings.TrimSpace(StripKubectlWarnings(out)))
 	if err != nil {
 		return 0, fmt.Errorf("parse authors count %q: %w", strings.TrimSpace(out), err)
 	}
@@ -222,7 +222,7 @@ func MySQLTestDataMD5(k KubectlRunner, namespace, podName string) (actual string
 	if err != nil {
 		return "", "", err
 	}
-	return strings.TrimSpace(actualOut), strings.TrimSpace(expectedOut), nil
+	return strings.TrimSpace(StripKubectlWarnings(actualOut)), strings.TrimSpace(StripKubectlWarnings(expectedOut)), nil
 }
 
 // PodVolumeMount maps a PVC to a mount path inside a VerifierPodOptions pod.
@@ -248,6 +248,12 @@ type VerifierPodOptions struct {
 	// Pod Security Admission profile — i.e. non-admin scenarios. Leave false for
 	// cluster-admin contexts where a securityContext is not required.
 	Restricted bool
+	// RunAsUser and RunAsGroup, when non-zero, pin the verifier's identity on
+	// vanilla Kubernetes to read PVC data owned by that UID/GID without the
+	// volume-mutating chown/chmod an fsGroup causes. Ignored on OpenShift (the
+	// SCC assigns one); zero means the restricted default (UID 1000).
+	RunAsUser  int64
+	RunAsGroup int64
 }
 
 // DeployVerifierPod creates a disposable pod that mounts one or more existing
@@ -291,10 +297,20 @@ func DeployVerifierPod(k KubectlRunner, opts VerifierPodOptions) error {
 	if opts.Restricted {
 		// Vanilla k8s needs an explicit non-root runAsUser for root-based images
 		// (e.g. alpine); OpenShift's restricted SCC rejects out-of-range UIDs, so
-		// omit it there and let the SCC assign one.
-		runAsUserLine := ""
+		// omit it there and let the SCC assign one. Callers reading PVC data owned
+		// by a particular identity can pin RunAsUser/RunAsGroup to that identity
+		// (vanilla only) so the pod reads the data as-is instead of mutating the
+		// volume via fsGroup.
+		idLines := ""
 		if !k.IsOpenShift() {
-			runAsUserLine = "      runAsUser: 1000\n"
+			uid := int64(1000)
+			if opts.RunAsUser != 0 {
+				uid = opts.RunAsUser
+			}
+			idLines = fmt.Sprintf("      runAsUser: %d\n", uid)
+			if opts.RunAsGroup != 0 {
+				idLines += fmt.Sprintf("      runAsGroup: %d\n", opts.RunAsGroup)
+			}
 		}
 		securityBlock = fmt.Sprintf(`    securityContext:
       runAsNonRoot: true
@@ -304,7 +320,7 @@ func DeployVerifierPod(k KubectlRunner, opts VerifierPodOptions) error {
         - ALL
       seccompProfile:
         type: RuntimeDefault
-`, runAsUserLine)
+`, idLines)
 	}
 
 	manifest := fmt.Sprintf(`apiVersion: v1
@@ -324,9 +340,35 @@ metadata:
 		return fmt.Errorf("apply verifier pod %s/%s: %w", opts.Namespace, opts.Name, err)
 	}
 	if _, err := k.Run("wait", "--for=condition=Ready", "pod/"+opts.Name, "-n", opts.Namespace, "--timeout=120s"); err != nil {
-		return fmt.Errorf("wait for verifier pod %s/%s to become ready: %w", opts.Namespace, opts.Name, err)
+		return fmt.Errorf("wait for verifier pod %s/%s to become ready: %w\n%s", opts.Namespace, opts.Name, err, VerifierPodDiagnostics(k, opts.Namespace, opts.Name))
 	}
 	return nil
+}
+
+// VerifierPodDiagnostics returns the phase, container statuses (including
+// termination reason and exit code) and recent logs of a pod created by
+// DeployVerifierPod, for inclusion in error messages. Call it before
+// DeleteVerifierPod: once the pod is deleted, the evidence of why it failed
+// is gone. Collection errors are reported inline rather than returned, so
+// gathering diagnostics never masks the original failure.
+func VerifierPodDiagnostics(k KubectlRunner, namespace, name string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "diagnostics for verifier pod %s/%s:\n", namespace, name)
+
+	status, err := k.Run("get", "pod", name, "-n", namespace, "-o", "jsonpath=phase={.status.phase} containerStatuses={.status.containerStatuses}")
+	if err != nil {
+		fmt.Fprintf(&b, "  status: unavailable: %v\n", err)
+	} else {
+		fmt.Fprintf(&b, "  status: %s\n", status)
+	}
+
+	logs, err := k.Run("logs", name, "-n", namespace, "-c", "verifier", "--tail=50")
+	if err != nil {
+		fmt.Fprintf(&b, "  logs: unavailable: %v\n", err)
+	} else {
+		fmt.Fprintf(&b, "  logs (last 50 lines):\n%s\n", logs)
+	}
+	return b.String()
 }
 
 // DeleteVerifierPod deletes a pod created by DeployVerifierPod. Safe to call
@@ -388,6 +430,7 @@ metadata:
   namespace: %s
 spec:
   restartPolicy: Never
+  terminationGracePeriodSeconds: 1
   containers:
     - name: verify
       image: busybox:1.36

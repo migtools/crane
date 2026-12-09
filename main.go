@@ -49,7 +49,7 @@ func run() int {
 	root.AddCommand(convert.NewConvertOptions(genericclioptions.IOStreams{In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr}, f))
 	root.AddCommand(transform.NewTransformCommand(f))
 	root.AddCommand(skopeo_sync_gen.NewSkopeoSyncGenCommand(f))
-	root.AddCommand(apply.NewApplyCommand(f))
+	root.AddCommand(apply.NewApplyCommand(genericclioptions.IOStreams{In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr}, f))
 	root.AddCommand(plugin_manager.NewPluginManagerCommand(f))
 	root.AddCommand(version.NewVersionCommand(f))
 	root.AddCommand(validate.NewValidateCommand(genericclioptions.IOStreams{In: os.Stdin, Out: os.Stdout, ErrOut: os.Stderr}, f))

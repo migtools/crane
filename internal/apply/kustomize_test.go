@@ -191,7 +191,7 @@ data:
 			}
 
 			// Split YAML
-			err = applier.splitMultiDocYAMLToFiles([]byte(tt.yamlData))
+			_, err = applier.SplitToFiles([]byte(tt.yamlData))
 
 			if tt.expectError {
 				if err == nil {
@@ -314,7 +314,7 @@ data:
 				OutputDir: tmpDir,
 			}
 
-			err = applier.splitMultiDocYAMLToFiles([]byte(tt.yamlData))
+			_, err = applier.SplitToFiles([]byte(tt.yamlData))
 
 			if tt.expectError && err == nil {
 				t.Errorf("%s: expected error but got none", tt.description)
@@ -352,9 +352,9 @@ data:
 		OutputDir: tmpDir,
 	}
 
-	err = applier.splitMultiDocYAMLToFiles([]byte(yamlData))
+	_, err = applier.SplitToFiles([]byte(yamlData))
 	if err != nil {
-		t.Fatalf("splitMultiDocYAMLToFiles failed: %v", err)
+		t.Fatalf("SplitToFiles failed: %v", err)
 	}
 
 	// Read the generated file (using glob to find it with new naming)
@@ -456,9 +456,9 @@ subjects:
 		t.Fatalf("filterClusterScopedResources failed: %v", err)
 	}
 
-	err = applier.splitMultiDocYAMLToFiles(filtered)
+	_, err = applier.SplitToFiles(filtered)
 	if err != nil {
-		t.Fatalf("splitMultiDocYAMLToFiles failed: %v", err)
+		t.Fatalf("SplitToFiles failed: %v", err)
 	}
 
 	// Namespaced resource should exist
@@ -515,9 +515,9 @@ rules:
 		SkipClusterScoped: false,
 	}
 
-	err = applier.splitMultiDocYAMLToFiles([]byte(yamlData))
+	_, err = applier.SplitToFiles([]byte(yamlData))
 	if err != nil {
-		t.Fatalf("splitMultiDocYAMLToFiles failed: %v", err)
+		t.Fatalf("SplitToFiles failed: %v", err)
 	}
 
 	// Both should exist
@@ -581,9 +581,9 @@ subjects:
 	}
 
 	// Splitting empty content should not error
-	err = applier.splitMultiDocYAMLToFiles(filtered)
+	_, err = applier.SplitToFiles(filtered)
 	if err != nil {
-		t.Fatalf("splitMultiDocYAMLToFiles on empty input should not error: %v", err)
+		t.Fatalf("SplitToFiles on empty input should not error: %v", err)
 	}
 
 	// No resources directory should be created
@@ -643,6 +643,132 @@ rules:
 	// Should remove cluster-scoped
 	if contains(filteredStr, "ClusterRole") {
 		t.Error("Filtered YAML should NOT contain ClusterRole")
+	}
+}
+
+func TestSplitToFiles_Count(t *testing.T) {
+	tests := []struct {
+		name          string
+		yamlData      string
+		expectedCount int
+	}{
+		{
+			name: "three valid resources",
+			yamlData: `apiVersion: v1
+kind: Pod
+metadata:
+  name: pod1
+  namespace: ns1
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: cm1
+  namespace: ns1
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: svc1
+  namespace: ns1
+`,
+			expectedCount: 3,
+		},
+		{
+			name: "one valid one missing name is skipped",
+			yamlData: `apiVersion: v1
+kind: Pod
+metadata:
+  name: pod1
+  namespace: ns1
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: ns1
+`,
+			expectedCount: 1,
+		},
+		{
+			name:          "empty input returns zero",
+			yamlData:      "",
+			expectedCount: 0,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tmpDir, err := os.MkdirTemp("", "crane-count-test-*")
+			if err != nil {
+				t.Fatalf("Failed to create temp dir: %v", err)
+			}
+			defer os.RemoveAll(tmpDir)
+
+			logger := logrus.New()
+			logger.SetLevel(logrus.ErrorLevel)
+			applier := &KustomizeApplier{Log: logger, OutputDir: tmpDir}
+
+			count, err := applier.SplitToFiles([]byte(tt.yamlData))
+			if err != nil {
+				t.Fatalf("SplitToFiles failed: %v", err)
+			}
+			if count != tt.expectedCount {
+				t.Errorf("SplitToFiles count = %d, want %d", count, tt.expectedCount)
+			}
+		})
+	}
+}
+
+func TestSplitToFiles_SkipClusterScopedCount(t *testing.T) {
+	tmpDir, err := os.MkdirTemp("", "crane-skip-count-*")
+	if err != nil {
+		t.Fatalf("Failed to create temp dir: %v", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	// 1 namespaced + 2 cluster-scoped
+	yamlData := `apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: prod
+spec:
+  type: ClusterIP
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: reader
+rules:
+- apiGroups: [""]
+  resources: ["pods"]
+  verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: reader-binding
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: reader
+`
+
+	logger := logrus.New()
+	logger.SetLevel(logrus.ErrorLevel)
+	applier := &KustomizeApplier{Log: logger, OutputDir: tmpDir, SkipClusterScoped: true}
+
+	filtered, err := applier.filterClusterScopedResources([]byte(yamlData))
+	if err != nil {
+		t.Fatalf("filterClusterScopedResources failed: %v", err)
+	}
+
+	count, err := applier.SplitToFiles(filtered)
+	if err != nil {
+		t.Fatalf("SplitToFiles failed: %v", err)
+	}
+	if count != 1 {
+		t.Errorf("SplitToFiles count after --skip-cluster-scoped = %d, want 1", count)
 	}
 }
 

@@ -21,6 +21,16 @@ on:
         required: false
         type: string
         default: ""
+      install_shipwright:
+        description: Install Tekton/Shipwright and build the BuildConfig-to-Shipwright plugin
+        required: false
+        type: boolean
+        default: false
+      plugin_ref:
+        description: Explicit crane-plugin-buildconfig-to-builds branch (defaults to the PR head/base branch or the plugin default branch)
+        required: false
+        type: string
+        default: ""
 
 permissions:
   contents: read
@@ -46,3 +56,5 @@ jobs:
           tgt_user: "dev"
           cloud_storage: ${{ inputs.cloud_storage }}
           rclone_config_file: ${{ inputs.rclone_config_file }}
+          install_shipwright: ${{ inputs.install_shipwright }}
+          plugin_ref: ${{ inputs.plugin_ref }}

@@ -126,24 +126,31 @@ crane export \
 Example output (abbreviated):
 
 ```text
-INFO[0000] adding resource: secrets to the list of GVRs to be extracted
-INFO[0000] adding resource: services to the list of GVRs to be extracted
-INFO[0000] adding resource: deployments to the list of GVRs to be extracted
-INFO[0000] adding resource: persistentvolumeclaims to the list of GVRs to be extracted
-INFO[0000] No matching cluster-scoped resources found; _cluster/ directory will be empty
-INFO[0000] Writing objects of resource: secrets to the output directory
-INFO[0000] Writing objects of resource: services to the output directory
-INFO[0000] Writing objects of resource: deployments to the output directory
-INFO[0000] Writing objects of resource: persistentvolumeclaims to the output directory
+crane export
+namespace: demo-app
+export-dir: export
+
+[1/5] Discovery ... ok (preferred API lists refreshed)
+[2/5] Listing namespace resources ... <N> API types with ≥1 object
+[3/5] Related cluster-scoped RBAC/SCC ... 0 resources
+[4/5] Related CRDs ... <N> fetched, <N> skipped
+[5/5] Writing YAML ... <N> files written
+
+Summary
+-------
+resources: export/resources/demo-app
+duration: <duration>
+Done.
 ```
 
 What you can expect to see:
 
-- Log lines showing resources discovered for extraction (for example, `secrets`, `services`, `configmaps`, `deployments`, `persistentvolumeclaims`)
-- A write phase with lines like `Writing objects of resource: <name> to the output directory`
-- If no cluster-scoped objects match, a message that `_cluster/` will be empty
+- A progress banner showing the namespace and export directory
+- Five phases tracking progress: Discovery, Listing namespace resources, Related cluster-scoped RBAC/SCC, Related CRDs, Writing YAML
+- A `Summary` section showing the resources location and total duration
 - Exported manifests written under `export/resources/${NAMESPACE}/`
 - If extraction fails for specific objects, failure artifacts are written under `export/failures/${NAMESPACE}/`
+- Individual resource-level details are available with `--debug`
 
 See [export command reference](./commands/export.md) for all flags.
 
@@ -288,12 +295,28 @@ See [transform command reference](./commands/transform.md) for all options.
 crane apply
 ```
 
-Example output (abbreviated):
+Example output:
 
 ```text
-INFO[0000] Applying all stages...
-INFO[0000] Applying final stage: 10_KubernetesPlugin
-INFO[0000] Successfully applied final stage to .../output/output.yaml
+crane apply
+transform-dir: .../transform
+output-dir:    .../output
+mode:          final selected stage → 10_KubernetesPlugin
+
+[1/3] kubectl kustomize (stage 10_KubernetesPlugin) ...
+[1/3] kubectl kustomize (stage 10_KubernetesPlugin) ... ok
+[2/3] Writing bundle ...
+[2/3] Writing bundle ... .../output/output.yaml
+[3/3] Splitting multi-doc YAML into resource files ...
+[3/3] Splitting multi-doc YAML into resource files ... 42 resources
+
+Summary
+-------
+output:            .../output/output.yaml
+resources dir:     .../output/resources/
+resources written: 42
+duration:          3s
+Done.
 ```
 
 This produces:
@@ -507,9 +530,9 @@ kubectl --context "${SOURCE_CONTEXT}" delete namespace "${NAMESPACE}"
 
 To migrate PVC data to a different StorageClass (e.g., during a storage backend upgrade), see the [StorageClass Conversion Guide](./storageclass-conversion.md).
 
-### Indirect Transfer (S3)
+### Indirect Transfer (Cloud Storage)
 
-For clusters without direct network connectivity, `transfer-pvc` supports indirect transfer via S3-compatible storage:
+For clusters without direct network connectivity, `transfer-pvc` supports indirect transfer via cloud storage:
 
 ```bash
 crane transfer-pvc \
@@ -522,7 +545,7 @@ crane transfer-pvc \
   --verify
 ```
 
-Both clusters only need outbound access to the S3 bucket. No endpoint or ingress setup required. Add `--encrypt` for client-side encryption.
+Both clusters only need outbound access to the storage bucket or container. No endpoint or ingress setup required. Add `--encrypt` for client-side encryption. See the [transfer-pvc command reference](./commands/transfer-pvc.md#indirect-transfer-options) for Azure Blob Storage and Google Cloud Storage configuration.
 
 ### PVC Rename with Workload Reference Update
 
