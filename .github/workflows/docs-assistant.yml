@@ -42,11 +42,11 @@ jobs:
           BASE_SHA=$(echo "$PR_DATA" | jq -r '.base.sha')
           BASE_REF=$(echo "$PR_DATA" | jq -r '.base.ref')
 
-          echo "head_sha=$HEAD_SHA" >> $GITHUB_OUTPUT
-          echo "head_repo=$HEAD_REPO" >> $GITHUB_OUTPUT
-          echo "base_sha=$BASE_SHA" >> $GITHUB_OUTPUT
-          echo "base_ref=$BASE_REF" >> $GITHUB_OUTPUT
-          echo "pr_number=$PR_NUMBER" >> $GITHUB_OUTPUT
+          echo "head_sha=$HEAD_SHA" >> "$GITHUB_OUTPUT"
+          echo "head_repo=$HEAD_REPO" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$BASE_SHA" >> "$GITHUB_OUTPUT"
+          echo "base_ref=$BASE_REF" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
 
       - name: Checkout PR Code
         uses: actions/checkout@v4
@@ -103,52 +103,66 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           AFTER_SHA: ${{ github.event.after }}
           BEFORE_SHA: ${{ github.event.before }}
+          PUSHER: ${{ github.actor }}
+          REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
 
-          PR_DATA=$(gh api "repos/${{ github.repository }}/commits/$AFTER_SHA/pulls" --jq '.[0] // empty')
+          if [ "$BEFORE_SHA" = "0000000000000000000000000000000000000000" ]; then
+            echo "Initial push to branch, no base SHA available, skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          set +o pipefail
+          HTTP_STATUS=$(gh api "repos/$REPO/collaborators/$PUSHER" --include 2>/dev/null | tr -d '\r' | grep -m1 '^HTTP' | awk '{print $2}')
+          set -o pipefail
+          if [ "$HTTP_STATUS" = "404" ]; then
+            echo "Pusher $PUSHER is not a repo collaborator (HTTP 404), skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          elif [ -z "$HTTP_STATUS" ]; then
+            echo "Collaborator check failed for $PUSHER: no HTTP response (network/API error)" >&2
+            exit 1
+          elif [ "$HTTP_STATUS" != "204" ]; then
+            echo "Collaborator check for $PUSHER failed with HTTP $HTTP_STATUS (possible token permission issue)" >&2
+            exit 1
+          fi
+
+          PR_DATA=$(gh api "repos/$REPO/commits/$AFTER_SHA/pulls" --jq '.[0] // empty')
           if [ -z "$PR_DATA" ]; then
             echo "No PR found for this push, skipping"
-            echo "skip=true" >> $GITHUB_OUTPUT
+            echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           PR_TITLE=$(echo "$PR_DATA" | jq -r '.title')
-          PR_AUTHOR=$(echo "$PR_DATA" | jq -r '.user.login')
-          PR_ASSOCIATION=$(echo "$PR_DATA" | jq -r '.author_association')
           PR_NUMBER=$(echo "$PR_DATA" | jq -r '.number')
           PR_MERGED_AT=$(echo "$PR_DATA" | jq -r '.merged_at')
           PR_BASE_REF=$(echo "$PR_DATA" | jq -r '.base.ref')
 
           if [ "$PR_MERGED_AT" = "null" ] || [ -z "$PR_MERGED_AT" ]; then
             echo "PR not merged, skipping"
-            echo "skip=true" >> $GITHUB_OUTPUT
+            echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
           if [ "$PR_BASE_REF" != "main" ]; then
             echo "PR base ref is $PR_BASE_REF, not main, skipping"
-            echo "skip=true" >> $GITHUB_OUTPUT
+            echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          if ! echo "$PR_TITLE" | grep -qF ':sparkles:'; then
-            echo "PR title does not contain :sparkles:, skipping"
-            echo "skip=true" >> $GITHUB_OUTPUT
+          if ! echo "$PR_TITLE" | grep -qE ':sparkles:|✨'; then
+            echo "PR title does not contain :sparkles: or ✨, skipping"
+            echo "skip=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
 
-          ALLOWED_ASSOC='["OWNER","MEMBER","COLLABORATOR"]'
-          if ! echo "$ALLOWED_ASSOC" | jq -e --arg a "$PR_ASSOCIATION" 'contains([$a])' > /dev/null; then
-            echo "PR author_association $PR_ASSOCIATION not allowed, skipping"
-            echo "skip=true" >> $GITHUB_OUTPUT
-            exit 0
-          fi
-
-          echo "skip=false" >> $GITHUB_OUTPUT
-          echo "pr_number=$PR_NUMBER" >> $GITHUB_OUTPUT
-          echo "head_sha=$AFTER_SHA" >> $GITHUB_OUTPUT
-          echo "base_sha=$BEFORE_SHA" >> $GITHUB_OUTPUT
+          echo "skip=false" >> "$GITHUB_OUTPUT"
+          echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+          echo "head_sha=$AFTER_SHA" >> "$GITHUB_OUTPUT"
+          echo "base_sha=$BEFORE_SHA" >> "$GITHUB_OUTPUT"
 
       - name: Checkout Main Repository
         if: steps.pr_info.outputs.skip != 'true'
