@@ -31,6 +31,12 @@ type StageArtifact struct {
 	IsNewResource bool
 }
 
+// TransformResult holds counts returned from RunMultiStage.
+type TransformResult struct {
+	FilesWritten     int
+	WhiteoutsCreated int
+}
+
 // Orchestrator coordinates multi-stage transform execution
 type Orchestrator struct {
 	Log                *logrus.Logger
@@ -47,6 +53,9 @@ type Orchestrator struct {
 	NewlyCreatedStages map[string]bool
 	// KustomizeArgs holds additional arguments for embedded kustomize (e.g. helm options)
 	KustomizeArgs []string
+	// ProgressFunc, when non-nil, is called per resource during transform.
+	// processed is 1-based, total is the stage's input count, filename is the resource filename.
+	ProgressFunc func(processed, total int, filename string)
 }
 
 func (o *Orchestrator) validateStageOptionalFlags(stages []Stage) error {
@@ -93,12 +102,14 @@ func (o *Orchestrator) resolveOptionalFlags(stage Stage) map[string]string {
 
 // RunMultiStage executes transform with multi-stage pipeline
 // Each stage runs on the fully applied output of the previous stage
-func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
+func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) (TransformResult, error) {
+	var result TransformResult
+
 	// Load all plugins once at the start
 	allPlugins, err := plugin.GetFilteredPlugins(o.PluginDir, o.SkipPlugins, o.Log)
 	if err != nil {
 		o.Log.Debugf("Failed to load plugins: %v", err)
-		return fmt.Errorf("failed to load plugins: %w", err)
+		return result, fmt.Errorf("failed to load plugins: %w", err)
 	}
 	o.Log.Debugf("Loaded %d plugin(s)", len(allPlugins))
 
@@ -106,7 +117,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 	stages, err := DiscoverStages(o.TransformDir)
 	if err != nil {
 		o.Log.Debugf("Failed to discover stages in %s: %v", o.TransformDir, err)
-		return fmt.Errorf("failed to discover stages: %w", err)
+		return result, fmt.Errorf("failed to discover stages: %w", err)
 	}
 
 	// Filter stages based on selector
@@ -114,12 +125,12 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 
 	if len(selectedStages) == 0 {
 		o.Log.Debugf("No stages found matching selector in %s", o.TransformDir)
-		return fmt.Errorf("no stages found matching selector")
+		return result, fmt.Errorf("no stages found matching selector")
 	}
 
 	if err := o.validateStageOptionalFlags(selectedStages); err != nil {
 		o.Log.Errorf("Invalid stage optional flags: %v", err)
-		return err
+		return result, err
 	}
 
 	opts := file.PathOpts{
@@ -145,7 +156,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 				// Verify previous stage output exists
 				if _, err := os.Stat(inputDir); os.IsNotExist(err) {
 					o.Log.Debugf("Stage %s: output directory from stage %s does not exist: %s", stage.DirName, prevStage.DirName, inputDir)
-					return fmt.Errorf("stage %s requires output from stage %s, but output directory does not exist: %s",
+					return result, fmt.Errorf("stage %s requires output from stage %s, but output directory does not exist: %s",
 						stage.DirName, prevStage.DirName, inputDir)
 				}
 			} else {
@@ -162,7 +173,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 			// Verify previous stage output exists
 			if _, err := os.Stat(inputDir); os.IsNotExist(err) {
 				o.Log.Debugf("Stage %s: output directory from stage %s does not exist: %s", stage.DirName, prevStage.DirName, inputDir)
-				return fmt.Errorf("stage %s requires output from stage %s, but output directory does not exist: %s",
+				return result, fmt.Errorf("stage %s requires output from stage %s, but output directory does not exist: %s",
 					stage.DirName, prevStage.DirName, inputDir)
 			}
 		}
@@ -171,24 +182,27 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 		inputResources, err := o.loadResourcesFromDirectory(inputDir)
 		if err != nil {
 			o.Log.Debugf("Stage %s: failed to load input resources from %s: %v", stage.DirName, inputDir, err)
-			return fmt.Errorf("stage %s: failed to load input resources from %s: %w", stage.DirName, inputDir, err)
+			return result, fmt.Errorf("stage %s: failed to load input resources from %s: %w", stage.DirName, inputDir, err)
 		}
 
 		o.Log.Infof("Stage %s: loaded %d input resource(s)", stage.DirName, len(inputResources))
 
 		// Step 3: Execute transform for this stage (generates transform artifacts)
 		// Note: Input resources will be written to input/ directory by executeStage via writer
-		if err := o.executeStage(stage, inputResources, allPlugins); err != nil {
-			o.Log.Debugf("Stage %s: transform execution failed: %v", stage.DirName, err)
-			return fmt.Errorf("stage %s: transform execution failed: %w", stage.DirName, err)
+		written, whiteouts, execErr := o.executeStage(stage, inputResources, allPlugins)
+		if execErr != nil {
+			o.Log.Debugf("Stage %s: transform execution failed: %v", stage.DirName, execErr)
+			return result, fmt.Errorf("stage %s: transform execution failed: %w", stage.DirName, execErr)
 		}
+		result.FilesWritten += written
+		result.WhiteoutsCreated += whiteouts
 
 		// Step 4: Apply transforms to get output resources
 		stageTransformDir := opts.GetStageTransformDir(stage.DirName)
 		outputResources, err := o.applyStageTransforms(stageTransformDir)
 		if err != nil {
 			o.Log.Debugf("Stage %s: failed to apply transforms: %v", stage.DirName, err)
-			return fmt.Errorf("stage %s: failed to apply transforms: %w", stage.DirName, err)
+			return result, fmt.Errorf("stage %s: failed to apply transforms: %w", stage.DirName, err)
 		}
 
 		o.Log.Infof("Stage %s: produced %d output resource(s)", stage.DirName, len(outputResources))
@@ -197,35 +211,46 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 		stageOutputDir := opts.GetStageOutputDir(stage.DirName)
 		if err := o.writeResourcesToDirectory(outputResources, stageOutputDir); err != nil {
 			o.Log.Debugf("Stage %s: failed to write output: %v", stage.DirName, err)
-			return fmt.Errorf("stage %s: failed to write output: %w", stage.DirName, err)
+			return result, fmt.Errorf("stage %s: failed to write output: %w", stage.DirName, err)
 		}
 
 		o.Log.Debugf("Stage %s: wrote output to %s", stage.DirName, stageOutputDir)
 	}
 
 	o.Log.Infof("Successfully completed %d stage(s)", len(selectedStages))
-	return nil
+	return result, nil
 }
 
-// executeStage runs transform for a single stage
-func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.Unstructured, allPlugins []cranelib.Plugin) error {
+// executeStage runs transform for a single stage.
+// Returns (filesWritten, whiteoutsCreated, error).
+func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.Unstructured, allPlugins []cranelib.Plugin) (int, int, error) {
 	// Get the plugin for this stage (if any)
 	stagePlugin, err := o.getPluginForStage(stage, allPlugins)
 	if err != nil {
 		o.Log.Errorf("Stage %s: failed to get plugin: %v", stage.DirName, err)
-		return err
+		return 0, 0, err
 	}
 
 	if err := o.validatePVCRenameConflicts(stage, stagePlugin, inputResources); err != nil {
 		o.Log.Errorf("Stage %s: PVC rename validation failed: %v", stage.DirName, err)
-		return fmt.Errorf("stage %s: %w", stage.DirName, err)
+		return 0, 0, fmt.Errorf("stage %s: %w", stage.DirName, err)
 	}
 
 	// Transform all resources through the plugin (or pass-through if no plugin)
 	artifacts, err := o.transformResources(stage, stagePlugin, inputResources)
 	if err != nil {
 		o.Log.Errorf("Stage %s: failed to transform resources: %v", stage.DirName, err)
-		return err
+		return 0, 0, err
+	}
+
+	// Count whiteouts and written files from artifacts
+	var written, whiteouts int
+	for _, a := range artifacts {
+		if a.HaveWhiteOut {
+			whiteouts++
+		} else {
+			written++
+		}
 	}
 
 	// Write stage output
@@ -255,10 +280,10 @@ func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.U
 	writer := NewKustomizeWriter(opts, stage.DirName, o.Log)
 	if err := writer.WriteStage(artifacts, forceWrite); err != nil {
 		o.Log.Errorf("Stage %s: failed to write stage: %v", stage.DirName, err)
-		return err
+		return 0, 0, err
 	}
 
-	return nil
+	return written, whiteouts, nil
 }
 
 // transformResources runs the plugin (if any) on all input resources
@@ -281,12 +306,15 @@ func (o *Orchestrator) transformResources(stage Stage, stagePlugin cranelib.Plug
 
 	var artifacts []StageArtifact
 
-	for _, resource := range inputResources {
+	for i, resource := range inputResources {
 		response, err := runner.Run(resource, plugins)
 		if err != nil {
 			resourceID := o.formatResourceID(resource)
 			o.Log.Debugf("Stage %s: failed to run transform for %s: %v", stage.DirName, resourceID, err)
 			return nil, fmt.Errorf("stage %s: failed to run transform for %s: %w", stage.DirName, resourceID, err)
+		}
+		if o.ProgressFunc != nil {
+			o.ProgressFunc(i+1, len(inputResources), file.GetResourceFilename(resource))
 		}
 
 		// Parse TransformFile (JSONPatch) to get patches

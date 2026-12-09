@@ -1,6 +1,7 @@
 package transform
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,6 +11,7 @@ import (
 	"github.com/konveyor/crane/internal/flags"
 	internalTransform "github.com/konveyor/crane/internal/transform"
 	"github.com/sirupsen/logrus"
+	genericclioptions "k8s.io/cli-runtime/pkg/genericclioptions"
 )
 
 // resolveStagesTestEnv contains test environment for resolveAndValidateStages tests
@@ -1334,5 +1336,179 @@ func TestValidate_MissingExportDir_FailsBeforeRun(t *testing.T) {
 	// Validate should not create transform artifacts.
 	if _, statErr := os.Stat(transformDir); !os.IsNotExist(statErr) {
 		t.Fatalf("expected transform dir to not exist after validation failure, got stat err: %v", statErr)
+	}
+}
+
+// newTestTransformOptions builds an Options wired to a bytes.Buffer for ErrOut.
+// transformDir must exist; exportDir must exist and have at least one YAML file for the banner count.
+func newTestTransformOptions(t *testing.T, transformDir, exportDir string, errOut *bytes.Buffer) *Options {
+	t.Helper()
+	log := logrus.New()
+	log.SetOutput(os.Stderr)
+	gf := &flags.GlobalFlags{}
+	return &Options{
+		cobraGlobalFlags: gf,
+		globalFlags:      gf,
+		log:              log,
+		IOStreams: genericclioptions.IOStreams{
+			In:     os.Stdin,
+			Out:    os.Stdout,
+			ErrOut: errOut,
+		},
+		Flags: Flags{
+			ExportDir:    exportDir,
+			TransformDir: transformDir,
+			PluginDir:    t.TempDir(), // empty dir → no binary plugins
+			Overwrite:    true,
+		},
+	}
+}
+
+// makeExportResource writes a minimal YAML resource file to dir.
+func makeExportResource(t *testing.T, dir, name, yaml string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name+".yaml"), []byte(yaml), 0644); err != nil {
+		t.Fatalf("failed to write export resource: %v", err)
+	}
+}
+
+// makeTransformStage creates a minimal kustomize stage directory.
+func makeTransformStageDir(t *testing.T, transformDir, stageName string) {
+	t.Helper()
+	stageDir := filepath.Join(transformDir, stageName)
+	if err := os.MkdirAll(stageDir, 0755); err != nil {
+		t.Fatalf("failed to create stage dir: %v", err)
+	}
+	kustomize := `resources: []`
+	if err := os.WriteFile(filepath.Join(stageDir, "kustomization.yaml"), []byte(kustomize), 0644); err != nil {
+		t.Fatalf("failed to write kustomization.yaml: %v", err)
+	}
+}
+
+func TestRunCommandOutput_BannerAndSummary(t *testing.T) {
+	tmpDir := t.TempDir()
+	exportDir := filepath.Join(tmpDir, "export")
+	transformDir := filepath.Join(tmpDir, "transform")
+
+	if err := os.MkdirAll(exportDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(transformDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write one export resource
+	makeExportResource(t, exportDir, "Deployment_apps_v1_ns_web", `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: ns
+spec:
+  replicas: 1
+`)
+
+	// Create a stage that accepts the export resource
+	stageDir := filepath.Join(transformDir, "10_KubernetesPlugin")
+	if err := os.MkdirAll(stageDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	inputDir := filepath.Join(stageDir, "input")
+	if err := os.MkdirAll(inputDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	kustomizationYAML := `resources: []`
+	if err := os.WriteFile(filepath.Join(stageDir, "kustomization.yaml"), []byte(kustomizationYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var errOut bytes.Buffer
+	o := newTestTransformOptions(t, transformDir, exportDir, &errOut)
+
+	// run() may fail (krusty build with empty kustomization is OK — it returns no resources)
+	// but banner and summary should still print on success path
+	// Use a minimal kustomize stage that succeeds with 0 output
+	err := o.run()
+	// Even if no stages produce output, the banner must appear
+	output := errOut.String()
+
+	if !strings.Contains(output, "crane transform") {
+		t.Errorf("expected banner 'crane transform' in ErrOut, got:\n%s", output)
+	}
+	if !strings.Contains(output, "export-dir") {
+		t.Errorf("expected 'export-dir' in banner, got:\n%s", output)
+	}
+	if !strings.Contains(output, "plugins") {
+		t.Errorf("expected 'plugins' in banner, got:\n%s", output)
+	}
+	if !strings.Contains(output, "files") {
+		t.Errorf("expected 'files' in banner, got:\n%s", output)
+	}
+	if err == nil {
+		// If run succeeded, check for summary
+		if !strings.Contains(output, "Summary") {
+			t.Errorf("expected 'Summary' in ErrOut on success, got:\n%s", output)
+		}
+		if !strings.Contains(output, "transform files written") {
+			t.Errorf("expected 'transform files written' in summary, got:\n%s", output)
+		}
+		if !strings.Contains(output, "duration") {
+			t.Errorf("expected 'duration' in summary, got:\n%s", output)
+		}
+	}
+}
+
+func TestRunCommandOutput_ProgressFunc(t *testing.T) {
+	tmpDir := t.TempDir()
+	exportDir := filepath.Join(tmpDir, "export")
+	transformDir := filepath.Join(tmpDir, "transform")
+
+	if err := os.MkdirAll(exportDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(transformDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Directly test that Orchestrator.ProgressFunc is called per resource
+	var calls []int
+	orch := &internalTransform.Orchestrator{
+		Log:          logrus.New(),
+		ExportDir:    exportDir,
+		TransformDir: transformDir,
+		PluginDir:    t.TempDir(),
+		NewlyCreatedStages: map[string]bool{"10_Test": true},
+		ProgressFunc: func(processed, total int, filename string) {
+			calls = append(calls, processed)
+		},
+	}
+
+	// Create a stage
+	stageDir := filepath.Join(transformDir, "10_Test")
+	if err := os.MkdirAll(stageDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	kustomizationYAML := `resources: []`
+	if err := os.WriteFile(filepath.Join(stageDir, "kustomization.yaml"), []byte(kustomizationYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write 3 export resources
+	for i, res := range []string{"dep1", "dep2", "dep3"} {
+		yaml := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ` + res + `
+  namespace: ns` + string(rune('0'+i)) + `
+spec:
+  replicas: 1
+`
+		makeExportResource(t, exportDir, "Deployment_apps_v1_ns_"+res, yaml)
+	}
+
+	_, _ = orch.RunMultiStage(internalTransform.StageSelector{})
+	// ProgressFunc should have been called once per resource (3 total)
+	if len(calls) != 3 {
+		t.Errorf("ProgressFunc called %d times, want 3", len(calls))
 	}
 }
