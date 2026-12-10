@@ -200,7 +200,7 @@ func (o *Options) run() error {
 	log := o.log
 	runStart := time.Now()
 
-	log.Infof("Starting transform...")
+	log.Debugf("Starting transform...")
 	exportDir, err := filepath.Abs(o.ExportDir)
 	if err != nil {
 		log.Errorf("Failed to resolve export directory path %q: %v", o.ExportDir, err)
@@ -335,7 +335,7 @@ func (o *Options) run() error {
 	// Determine which stages to run
 	var selector internalTransform.StageSelector
 	if len(instructionStages) > 0 {
-		log.Infof("Running stages from instructions file: %s", o.InstructionsFile)
+		log.Debugf("Running stages from instructions file: %s", o.InstructionsFile)
 		if err := o.reconcileInstructionStages(transformDir, instructionStages, log); err != nil {
 			log.Errorf("Failed to reconcile instruction stages: %v", err)
 			return err
@@ -350,7 +350,7 @@ func (o *Options) run() error {
 			}
 
 			if !stageExists {
-				log.Infof("Creating stage directory: %s", stageName)
+				log.Debugf("Creating stage directory: %s", stageName)
 				if err := createStageDirectory(transformDir, stageName, orchestrator); err != nil {
 					log.Errorf("Failed to create stage %q in %q: %v", stageName, transformDir, err)
 					return err
@@ -359,7 +359,7 @@ func (o *Options) run() error {
 			selector = internalTransform.StageSelector{
 				Stages: []string{stageName},
 			}
-			log.Infof("Running stage: %s", stageName)
+			log.Debugf("Running stage: %s", stageName)
 			stageOrchestrator := *orchestrator
 			stageOrchestrator.StageOptionalFlags = stageOptionalsForPlugin(instructionStageOptionals, instructionPluginStages[i])
 			result, err := o.runStageWithCleanup(&stageOrchestrator, selector, stageDir, !stageExists, log)
@@ -370,7 +370,7 @@ func (o *Options) run() error {
 			totalResult.FilesWritten += result.FilesWritten
 			totalResult.WhiteoutsCreated += result.WhiteoutsCreated
 		}
-		log.Infof("Transform complete (instructions file stages)")
+		log.Debugf("Transform complete (instructions file stages)")
 	} else if len(o.RequestedStages) > 0 {
 		// User specified specific stages to run via positional arguments
 		resolvedStages, err := o.resolveAndValidateStages(o.RequestedStages, orchestrator, transformDir, pluginDir, log)
@@ -382,7 +382,7 @@ func (o *Options) run() error {
 		selector = internalTransform.StageSelector{
 			Stages: resolvedStages,
 		}
-		log.Infof("Running %d stage(s): %v", len(resolvedStages), resolvedStages)
+		log.Debugf("Running %d stage(s): %v", len(resolvedStages), resolvedStages)
 
 		result, runErr := orchestrator.RunMultiStage(selector)
 		if runErr != nil {
@@ -390,7 +390,7 @@ func (o *Options) run() error {
 			return runErr
 		}
 		totalResult = result
-		log.Infof("Transform complete (%d requested stage(s))", len(resolvedStages))
+		log.Debugf("Transform complete (%d requested stage(s))", len(resolvedStages))
 	} else {
 		// No stage parameters given - discover existing stages or create default
 		existingStages, err := internalTransform.DiscoverStages(transformDir)
@@ -412,7 +412,7 @@ func (o *Options) run() error {
 				return fmt.Errorf("no plugins found in plugin directories")
 			}
 
-			log.Infof("No existing stages found, creating default stages for %d plugin(s)", len(allPlugins))
+			log.Debugf("No existing stages found, creating default stages for %d plugin(s)", len(allPlugins))
 
 			// Create stages for all plugins
 			stageNames, err := o.createDefaultStagesForAllPlugins(orchestrator, transformDir, allPlugins, log)
@@ -421,14 +421,14 @@ func (o *Options) run() error {
 				return fmt.Errorf("failed to create default stages: %w", err)
 			}
 
-			log.Infof("Created %d default stage(s): %v", len(stageNames), stageNames)
+			log.Debugf("Created %d default stage(s): %v", len(stageNames), stageNames)
 
 			// Empty selector = run all stages
 			selector = internalTransform.StageSelector{}
-			log.Info("Populating and executing all default stages")
+			log.Debugf("Populating and executing all default stages")
 		} else {
 			// Run all discovered stages
-			log.Infof("Discovered %d existing stage(s), running all", len(existingStages))
+			log.Debugf("Discovered %d existing stage(s), running all", len(existingStages))
 			// Empty selector means run all stages
 		}
 
@@ -438,7 +438,7 @@ func (o *Options) run() error {
 			return runErr
 		}
 		totalResult = result
-		log.Infof("Transform complete (all stages)")
+		log.Debugf("Transform complete (all stages)")
 	}
 
 	duration := time.Since(runStart).Round(time.Second)
@@ -664,7 +664,7 @@ func (o *Options) createDefaultStagesForAllPlugins(
 		// Use exact plugin metadata name in stage directory
 		stageName := internalTransform.GenerateStageName(priority, pluginName)
 
-		log.Infof("Creating default stage for plugin: %s -> %s", pluginName, stageName)
+		log.Debugf("Creating default stage for plugin: %s -> %s", pluginName, stageName)
 
 		if err := createStageDirectory(transformDir, stageName, orchestrator); err != nil {
 			log.Errorf("Failed to create default stage directory %q for plugin %q: %v", stageName, pluginName, err)
