@@ -283,23 +283,41 @@ func (o *Options) run() error {
 		return fmt.Errorf("invalid kustomize-args: %w", err)
 	}
 
-	// Pre-flight: count plugins and export files for banner.
-	// allPluginsTotal loads without the skip list to compute the real skipped count.
-	// exportFiles is best-effort — a read error degrades the banner but does not abort.
-	allPluginsLoaded, err := plugin.GetFilteredPlugins(pluginDir, o.SkipPlugins, log)
+	// Pre-flight: load all plugins once (unfiltered), then derive skipped count
+	// by matching names against the skip list — avoids a second discovery call and
+	// prevents a negative count if the second call had failed.
+	allPluginsTotal, err := plugin.GetFilteredPlugins(pluginDir, nil, log)
 	if err != nil {
 		log.Debugf("Failed to load plugins for banner: %v", err)
 		return fmt.Errorf("failed to load plugins: %w", err)
 	}
-	allPluginsTotal, _ := plugin.GetFilteredPlugins(pluginDir, nil, log)
-	actualSkipped := len(allPluginsTotal) - len(allPluginsLoaded)
-	exportFiles, _ := file.ReadFilesWithLogger(context.Background(), exportDir, log)
+	skipSet := make(map[string]bool, len(o.SkipPlugins))
+	for _, s := range o.SkipPlugins {
+		skipSet[s] = true
+	}
+	actualSkipped := 0
+	for _, p := range allPluginsTotal {
+		if skipSet[p.Metadata().Name] {
+			actualSkipped++
+		}
+	}
+	loadedCount := len(allPluginsTotal) - actualSkipped
+
+	// exportFiles is best-effort — a read error shows "unavailable" rather than a
+	// misleading zero, since a later stage can still succeed using predecessor output.
+	exportFiles, exportFilesErr := file.ReadFilesWithLogger(context.Background(), exportDir, log)
+	var filesValue string
+	if exportFilesErr != nil {
+		filesValue = "unavailable"
+	} else {
+		filesValue = fmt.Sprintf("%d YAML documents to process", len(exportFiles))
+	}
 
 	cli.PrintBanner(o.ErrOut, "crane transform", []cli.OutputField{
 		{Label: "export-dir", Value: exportDir},
 		{Label: "transform-dir", Value: transformDir},
-		{Label: "plugins", Value: fmt.Sprintf("%d loaded (%d skipped)", len(allPluginsLoaded), actualSkipped)},
-		{Label: "files", Value: fmt.Sprintf("%d YAML documents to process", len(exportFiles))},
+		{Label: "plugins", Value: fmt.Sprintf("%d loaded (%d skipped)", loadedCount, actualSkipped)},
+		{Label: "files", Value: filesValue},
 	})
 
 	// Create orchestrator
