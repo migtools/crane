@@ -140,7 +140,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) (TransformResu
 
 	// Execute each stage in order with sequential consistency
 	for i, stage := range selectedStages {
-		o.Log.Infof("Executing stage %d/%d: %s", i+1, len(selectedStages), stage.DirName)
+		o.Log.Debugf("Executing stage %d/%d: %s", i+1, len(selectedStages), stage.DirName)
 
 		// Step 1: Determine input for this stage
 		var inputDir string
@@ -185,7 +185,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) (TransformResu
 			return result, fmt.Errorf("stage %s: failed to load input resources from %s: %w", stage.DirName, inputDir, err)
 		}
 
-		o.Log.Infof("Stage %s: loaded %d input resource(s)", stage.DirName, len(inputResources))
+		o.Log.Debugf("Stage %s: loaded %d input resource(s)", stage.DirName, len(inputResources))
 
 		// Step 3: Execute transform for this stage (generates transform artifacts)
 		// Note: Input resources will be written to input/ directory by executeStage via writer
@@ -205,7 +205,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) (TransformResu
 			return result, fmt.Errorf("stage %s: failed to apply transforms: %w", stage.DirName, err)
 		}
 
-		o.Log.Infof("Stage %s: produced %d output resource(s)", stage.DirName, len(outputResources))
+		o.Log.Debugf("Stage %s: produced %d output resource(s)", stage.DirName, len(outputResources))
 
 		// Step 5: Write output (becomes input for next stage)
 		stageOutputDir := opts.GetStageOutputDir(stage.DirName)
@@ -217,7 +217,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) (TransformResu
 		o.Log.Debugf("Stage %s: wrote output to %s", stage.DirName, stageOutputDir)
 	}
 
-	o.Log.Infof("Successfully completed %d stage(s)", len(selectedStages))
+	o.Log.Debugf("Successfully completed %d stage(s)", len(selectedStages))
 	return result, nil
 }
 
