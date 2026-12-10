@@ -1444,17 +1444,21 @@ spec:
 	if !strings.Contains(output, "files") {
 		t.Errorf("expected 'files' in banner, got:\n%s", output)
 	}
-	if err == nil {
-		// If run succeeded, check for summary
-		if !strings.Contains(output, "Summary") {
-			t.Errorf("expected 'Summary' in ErrOut on success, got:\n%s", output)
-		}
-		if !strings.Contains(output, "transform files written") {
-			t.Errorf("expected 'transform files written' in summary, got:\n%s", output)
-		}
-		if !strings.Contains(output, "duration") {
-			t.Errorf("expected 'duration' in summary, got:\n%s", output)
-		}
+
+	// Banner must appear regardless of success/failure.
+	// Summary must appear on success — fail the test if the run failed so a
+	// regression that prevents completion cannot silently pass this test.
+	if err != nil {
+		t.Fatalf("expected run() to succeed but got error: %v\noutput:\n%s", err, output)
+	}
+	if !strings.Contains(output, "Summary") {
+		t.Errorf("expected 'Summary' in ErrOut, got:\n%s", output)
+	}
+	if !strings.Contains(output, "transform files written") {
+		t.Errorf("expected 'transform files written' in summary, got:\n%s", output)
+	}
+	if !strings.Contains(output, "duration") {
+		t.Errorf("expected 'duration' in summary, got:\n%s", output)
 	}
 }
 
