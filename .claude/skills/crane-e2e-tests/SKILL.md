@@ -1,6 +1,6 @@
 ---
 name: crane-e2e-tests
-description: Create, review, or debug Crane E2E tests and CI, including migration scenarios, admin/non-admin runners, direct/indirect PVC transfers, synthetic OpenShift exports, plugin builds, and skipped-test diagnosis.
+description: Create, review, or debug Crane E2E tests and CI, including migration scenarios, admin/non-admin runners, direct/indirect PVC transfers, synthetic OpenShift exports, plugin builds, live minikube runs from a Fullsend sandbox, and skipped-test diagnosis.
 ---
 
 # Crane E2E tests
@@ -134,6 +134,67 @@ Pin an unmerged plugin build to its commit and record that revision.
 
 A local plugin test may skip with a clear reason when its required flag is
 absent. CI intended to cover it must supply that dependency and select the spec.
+
+## Live minikube clusters in a Fullsend sandbox
+
+A writer's `/fs-code` comment on an issue labeled `e2e-minikube` starts
+disposable `src` and `tgt` minikube profiles in the coder job. The sandbox
+then has `CRANE_E2E_ACCESS=minikube-scoped`, a `KUBECONFIG` with `src` and
+`tgt` contexts, and `kubectl` in `/sandbox/workspace/bin`. Each context holds
+a scoped token (bound to the `crane-e2e-runner` ClusterRole), valid for about
+50 minutes from job setup. Check both APIs early, before editing:
+
+```bash
+kubectl --context=src -n fullsend-e2e --request-timeout=15s get configmap access-probe -o jsonpath='{.data.cluster}{"\n"}'
+kubectl --context=tgt -n fullsend-e2e --request-timeout=15s get configmap access-probe -o jsonpath='{.data.cluster}{"\n"}'
+```
+
+Each command should print its own context name. Treat timeouts, TLS errors,
+`Unauthorized`, and `Forbidden` as distinct results. A failed request does not
+prove that a resource is absent. Do not print the kubeconfig or its tokens.
+
+- Always pass `--context=src` or `--context=tgt`. Leave `fullsend-e2e` to the
+  workflow's identities and probes. Create fixtures in fresh namespaces and
+  delete them before you finish, so later iterations start clean.
+- The sandbox policy allows only `/sandbox/workspace/bin/kubectl`, `/tmp/crane`,
+  `/tmp/tier0.test`, and `/tmp/tier1.test` to reach the APIs. Build the binaries
+  to those exact paths before running specs (see the command below).
+- `k8sdeploy`, plugins, cloud storage, and separate non-admin contexts are not
+  provisioned. The `k8sdeploy` binary is required by most tier0 and tier1
+  migration specs that call `PrepareSourceApp` / `srcApp.Deploy()`
+  (framework/app.go lines 40–51); since it is absent and not on the network
+  policy allowlist, failures attributable to `k8sdeploy` binary resolution
+  (e.g., `exec: "k8sdeploy": executable file not found in $PATH`) are
+  infrastructure limitations, not test failures. Any migration-step failure
+  that occurs after `PrepareSourceApp` returns without a k8sdeploy error is a
+  test failure and must be reported as such. Live sandbox runs always use
+  `--run-as=admin` (see the command below), which maps non-admin scenario
+  fields to the admin contexts. Specs that require real RBAC separation between
+  admin and non-admin identities, or that need `bind` / `escalate` verbs
+  (e.g. mta_812), are also infrastructure gaps. Report all such limitations.
+
+Build the candidate checkout, compile the test binary to its exact allowlisted
+path, then run the focused spec. Set the tier package, focus, and flags for
+the actual spec. Omit `--target-context` for a source-only spec:
+
+```bash
+go build -o /tmp/crane .
+go test -c ./e2e-tests/tests/tier0 -o /tmp/tier0.test
+/tmp/tier0.test -test.v -test.run '^TestE2E$' \
+  --ginkgo.focus='<unique spec description>' --ginkgo.fail-on-empty \
+  --crane-bin=/tmp/crane --source-context=src --target-context=tgt \
+  --run-as=admin --verbose-logs
+```
+
+In the `## Test plan` of `pr_body`, record the tested commit, the exact
+command, and the Ginkgo summary: specs that ran, passed, failed, and were
+skipped. Report a dependency download or compile failure separately from a
+test failure, and report infrastructure failures as such. A green Fullsend
+job, a compile-only check, or an empty selection does not show that the live
+spec passed. Existing PR E2E checks remain the merge gate.
+
+If `CRANE_E2E_ACCESS` is unset, do not look for another kubeconfig or assume
+that clusters from an earlier job still exist. Follow the next section.
 
 ## When live clusters are unavailable
 

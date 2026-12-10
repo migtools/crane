@@ -62,8 +62,10 @@ agents:
           REVIEW_FINDING_SEVERITY_THRESHOLD: "medium"
           REVIEW_RISK_ASSESSMENT_ENABLED: "true"
           REVIEW_RISK_VERDICT_THRESHOLD: "1"
+  # The local harness composes the pinned fleet code harness with opt-in live
+  # minikube E2E access (docs/development/fullsend_setup.md).
   - name: code
-    source: https://raw.githubusercontent.com/fullsend-ai/agents/ea29de9bb8b1729b04c0597b48a5c7aae62deb71/harness/code.yaml#sha256=cfa49d4677cc4d6544fcf878e05b0f95620bbb62907289dbc5a22681a7679976
+    source: harness/code-minikube.yaml
     enabled: true
     runtime: claude
     model: opus

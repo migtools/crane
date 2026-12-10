@@ -59,6 +59,26 @@ The agent opens a PR for the implementation. Check the diff, tests, and any
 assumptions reported by the agent. Automatic merging is disabled; merging
 follows the repository's normal review and branch requirements.
 
+### Run an E2E spec on live minikube
+
+To have the code agent run its focused E2E spec against live clusters before
+it opens the PR, describe the expected Kubernetes behavior and test scope in
+the issue. Add the `e2e-minikube` label, then have a user with write
+permission or higher comment `/fs-code` on the issue.
+
+The code job then starts disposable `src` and `tgt` minikube profiles on its
+runner. The agent gets scoped access (the `crane-e2e-runner` ClusterRole) to
+both APIs for about 50 minutes. The PR test plan should list the tested
+commit, the exact focused
+command, and the Ginkgo pass and fail counts. A successful job or an empty spec
+selection does not show that the live test passed. The existing PR E2E checks
+remain the merge gate.
+
+Without the label, or when it comes from `ready-to-code` instead of a writer's
+`/fs-code` comment, the code agent runs without clusters as before. The
+clusters do not provide `k8sdeploy`, plugins, cloud storage, or non-admin
+identities.
+
 ## Review a pull request
 
 Same-repository PRs can receive automatic reviews when opened, updated, or
