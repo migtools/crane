@@ -317,16 +317,16 @@ func (o *Options) run() error {
 		KustomizeArgs:      kustomizeArgs,
 	}
 
-	// Throttled progress: print every 10% of resources in a stage
-	var lastPct int
+	// In-place progress: overwrite the same line using \r, end with \n when done.
 	orchestrator.ProgressFunc = func(processed, total int, filename string) {
 		if total == 0 {
 			return
 		}
 		pct := processed * 100 / total
-		if processed == 1 || pct/10 > lastPct/10 || processed == total {
-			lastPct = pct
-			fmt.Fprintf(o.ErrOut, "[%4d/%d] %3d%%  %s\n", processed, total, pct, filename)
+		if processed == total {
+			fmt.Fprintf(o.ErrOut, "\r[%4d/%d] %3d%%  %-60s\n", processed, total, pct, filename)
+		} else {
+			fmt.Fprintf(o.ErrOut, "\r[%4d/%d] %3d%%  %-60s", processed, total, pct, filename)
 		}
 	}
 
@@ -362,7 +362,6 @@ func (o *Options) run() error {
 			log.Infof("Running stage: %s", stageName)
 			stageOrchestrator := *orchestrator
 			stageOrchestrator.StageOptionalFlags = stageOptionalsForPlugin(instructionStageOptionals, instructionPluginStages[i])
-			lastPct = 0
 			result, err := o.runStageWithCleanup(&stageOrchestrator, selector, stageDir, !stageExists, log)
 			if err != nil {
 				log.Errorf("Failed to run stage %q: %v", stageName, err)
