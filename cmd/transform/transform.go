@@ -317,16 +317,38 @@ func (o *Options) run() error {
 		KustomizeArgs:      kustomizeArgs,
 	}
 
-	// In-place progress: overwrite the same line using \r, end with \n when done.
+	// In-place progress: \r + ANSI erase-line so long filenames don't leave a tail.
+	// Throttled to at most one render per 100ms; first and last resource always render.
+	// lineOpen tracks whether a \r line without a trailing \n is pending, so that
+	// any early-exit error path can flush it before writing diagnostics.
+	var (
+		lineOpen   bool
+		lastRender time.Time
+	)
+	flushProgressLine := func() {
+		if lineOpen {
+			fmt.Fprintln(o.ErrOut)
+			lineOpen = false
+		}
+	}
+	defer flushProgressLine()
+
 	orchestrator.ProgressFunc = func(processed, total int, filename string) {
 		if total == 0 {
 			return
 		}
+		isLast := processed == total
+		if !isLast && processed != 1 && time.Since(lastRender) < 100*time.Millisecond {
+			return
+		}
+		lastRender = time.Now()
 		pct := processed * 100 / total
-		if processed == total {
-			fmt.Fprintf(o.ErrOut, "\r[%4d/%d] %3d%%  %-60s\n", processed, total, pct, filename)
+		if isLast {
+			fmt.Fprintf(o.ErrOut, "\r\033[2K[%4d/%d] %3d%%  %s\n", processed, total, pct, filename)
+			lineOpen = false
 		} else {
-			fmt.Fprintf(o.ErrOut, "\r[%4d/%d] %3d%%  %-60s", processed, total, pct, filename)
+			fmt.Fprintf(o.ErrOut, "\r\033[2K[%4d/%d] %3d%%  %s", processed, total, pct, filename)
+			lineOpen = true
 		}
 	}
 
