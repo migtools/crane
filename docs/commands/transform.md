@@ -191,6 +191,60 @@ output/
 - **`resources/<namespace>/`**: Individual resource files organized by namespace for easier review and selective application
 - **`resources/_cluster/`**: Cluster-scoped resources (omitted when `--skip-cluster-scoped` is set)
 
+## Progress and Reporting
+
+`crane transform` prints to stderr so it doesn't interfere with piped output.
+
+### Banner
+
+Printed immediately before transform starts:
+
+```text
+crane transform
+export-dir:    export
+transform-dir: transform
+plugins:       1 loaded (0 skipped)
+files:         520 YAML documents to process
+```
+
+| Field | Description |
+|-------|-------------|
+| `export-dir` | Absolute path of the export directory |
+| `transform-dir` | Absolute path of the transform directory |
+| `plugins` | Plugins available after applying `--skip-plugins`; skipped = plugins matched by the skip list |
+| `files` | YAML document count in the first stage's input directory (best-effort) |
+
+### Progress
+
+A single line is updated in place as each resource is processed:
+
+```text
+[ 104/520]  20%  apps_v1_deployment_shop_web.yaml
+```
+
+The line is throttled to at most one update every 100 ms, with the first and last resource always rendered. This keeps CI logs readable while still surfacing real-time progress in a terminal.
+
+### Summary
+
+Printed after all stages complete:
+
+```text
+Summary
+-------
+transform files written: 518
+whiteouts created:       2
+duration:                2m 11s
+Done.
+```
+
+| Field | Description |
+|-------|-------------|
+| `transform files written` | Non-whiteout artifacts written across all stages |
+| `whiteouts created` | Resources excluded from the output kustomization (filtered by plugin) |
+| `duration` | Total wall-clock time for the transform run |
+
+For per-stage and per-resource diagnostic detail, add `--debug`.
+
 ## Audit Logging
 
 Crane automatically records an audit trail of command executions. These logs are stored in the `audit/` directory.
