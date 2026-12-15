@@ -65,9 +65,11 @@ Same-repository PRs can receive automatic reviews when opened, updated, or
 marked ready for review. The `ready-for-review` label also requests review
 through upstream routing.
 
-Fork PRs and Dependabot PRs do not receive automatic review or retro. An
-authorized user can comment `/fs-review` on a fork PR. Use the same command
-when a merge conflict prevents an automatic PR workflow from running.
+Fork PRs can receive automatic reviews when opened, updated, or marked ready
+for review if the author has triage permission or higher. GitHub may require
+a maintainer to approve the fork workflow run first. An authorized user can
+comment `/fs-review` when automatic review does not run, including for
+Dependabot PRs or merge conflicts.
 
 Review publishes findings at medium severity and above. Low-severity findings
 are filtered out. Read the findings alongside CI results and human reviews.
@@ -131,7 +133,7 @@ Check the job for the requested agent and read its result or failure message.
 | Symptom | What to check |
 | --- | --- |
 | No agent starts after a command | The command starts a new comment, is posted on the right issue or PR, and your repository permission meets the requirement. Check deployment status in the setup guide. |
-| Automatic review does not start on a fork PR | Request it with `/fs-review` as a user with triage permission or higher. |
+| Automatic review does not start on a fork PR | Check whether the fork workflow needs approval and whether the author has triage permission. A user with triage permission or higher can request review with `/fs-review`. |
 | Automatic triage is skipped | Check for `skip-triage`; use `/fs-triage` when an explicit reassessment is needed. |
 | Review omits minor suggestions | The configured publication threshold is medium. |
 | A run fails during authentication or model access | Share the run URL and failing step with the repository administrators. See [setup and operations](fullsend_setup.md). |

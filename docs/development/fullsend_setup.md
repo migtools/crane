@@ -5,10 +5,10 @@ configuration, GitHub App access, inference, and workflow updates. For agent
 commands and the GitHub development workflow, see [Using Fullsend](fullsend.md).
 
 Fullsend provides triage, review, code, fix, retro, and prioritize agents for
-`migtools/crane`. The workflows pin Fullsend v0.57.1, commit
-`d11de3ea0dde5aa652110b6716c19e000c426df7`. Agent sources in
-`.fullsend/config.yaml` reference `fullsend-ai/agents` v0.57.1, commit
-`ea29de9bb8b1729b04c0597b48a5c7aae62deb71`, with SHA-256 integrity checks.
+`migtools/crane`. The workflows pin Fullsend v0.59.0, commit
+`e52203228ec2d34aa58ca3b2a60727a29f74e981`. Agent sources in
+`.fullsend/config.yaml` reference `fullsend-ai/agents` v0.59.0, commit
+`0dd8e37b7d97dad1fb011c045fcbddfbe063f36d`, with SHA-256 integrity checks.
 
 The configuration uses role-specific models on Google Vertex AI in `global`,
 billed to the project in `VERTEX_PROJECT_ID`. Changes take effect after merge
@@ -36,19 +36,16 @@ Review has explicit `agents[].subagents` overrides:
 | security-triage | `anthropic-vertex/claude-haiku-4-5` |
 
 Other personas retain their frontmatter models. For example, user-experience
-uses the `sonnet` alias when selected. Fullsend v0.57.1 resolves `sonnet` to
+uses the `sonnet` alias when selected. Pi resolves `sonnet` to
 Sonnet 5.5, with a Sonnet 4.6 model-not-served fallback. The fleet environment
 also pins Claude Code's native Sonnet tier to Sonnet 5.5. This can affect
 native children of Claude Code agents; it does not replace the explicit
 Sonnet 4.6 parent and pi-persona settings above.
 
-Version 0.57.1 adds per-persona `agents[].subagents` routing for Claude Code
-as well. Its supported routes differ from pi; the configured mixed
+Claude Code also supports per-persona `agents[].subagents` routing.
+Its supported routes differ from pi; the configured mixed
 Claude/Gemini review remains on pi. Pi children default to medium thinking,
 while the parent agents inherit the fleet's high effort setting.
-
-The new fleet harnesses pin updated sandbox images containing pi 1.6.0 and
-Claude Code 2.1.306. Fullsend still pins OpenShell 0.1.4.
 
 Opus 5.5, Sonnet 4.6, Haiku 4.5, and Sonnet 5.5 have passed standalone Vertex
 WIF inference checks in this project. Check their access in the
@@ -70,6 +67,10 @@ tokens. These Apps must be installed in `migtools` with access to `crane`:
 | `fullsend-ai-coder` | code and fix |
 | `fullsend-ai-retro` | retro |
 | `fullsend-ai-prioritize` | prioritize |
+
+Fullsend v0.59.0 requests `contents: write` for the review App to resolve
+review threads. An organization administrator must accept the App permission
+update for thread resolution to work. Reviews can still run with read access.
 
 Inference uses the central ITPC WIF provider from `VERTEX_WIF_PROVIDER` and
 a repository-scoped `roles/aiplatform.user` binding in `VERTEX_PROJECT_ID`.
@@ -166,13 +167,20 @@ blocking all bot-added labels.
 The `skip-triage` label suppresses automatic triage; a human `/fs-triage`
 request overrides it. Code and fix can create and update PR branches.
 `CODE_AUTO_MERGE` retains the upstream default of disabled, and normal branch
-rules govern merging. Issue creation targets are restricted to `migtools/crane`.
+rules govern merging. `tracker.github.allowed_targets.orgs` allows issue
+creation across `migtools`. The agent's GitHub App also needs access to the
+target repository and permission to create issues there.
 
-The v0.57.1 shim uses `pull_request`, not `pull_request_target`. It forwards
+The Crane shim uses `pull_request` for PR events. It forwards
 issue, issue-comment, same-repository PR, and PR-review events to the pinned
-upstream dispatcher. Fork PRs and Dependabot PRs do not receive automatic
-review or retro. An authorized `/fs-review` comment requests a review of a
-fork PR or a PR whose merge conflict prevents a `pull_request` run.
+upstream dispatcher. The `fullsend-fork-pr.yaml` stub forwards fork PR open,
+push, and ready-for-review events through `workflow_run`. The stub runs on a
+GitHub-hosted runner with no permissions, checks out no code, and uploads no
+artifacts. The default-branch dispatcher checks that the recorded head is
+still current and that the PR author has triage permission or higher. The
+stub may require maintainer approval under GitHub's fork workflow settings.
+Dependabot PRs on the direct `pull_request` path are skipped. An authorized
+`/fs-review` comment can request review when automatic review does not run.
 Workflow jobs run only in `migtools/crane`, matching its authorized WIF
 principal.
 
@@ -193,7 +201,7 @@ changes, and there is no repository-local scheduled prioritization.
 | GitHub Actions OIDC authentication through ITPC WIF | Working |
 | Vertex inference in `global` with Opus 5.5, Sonnet 4.6, Haiku 4.5, and Sonnet 5.5 | Working |
 | Earlier v0.57.0 Claude triage, code, review, and GitHub token minting | Verified in November 23 agent runs |
-| v0.57.1 role-specific configuration, including pi review and prioritize | Requires validation after deployment |
+| v0.59.0 workflows and fleet agents, including pi review and prioritize | Require validation after deployment |
 | Gemini 3.8 Flash inference and mixed-model pi delegation | Not yet verified |
 | Credential refresh during long-running agent sessions | Not yet verified |
 
@@ -213,27 +221,26 @@ Set `kill_switch: true` in `.fullsend/config.yaml` to stop agent dispatch.
 Disabling the `fullsend` and `Prioritize` workflows stops new workflow runs;
 cancel already active runs separately when needed.
 
-On upgrade, refresh the complete shim and thin caller from the matching
-Fullsend scaffold, then retain the `migtools/crane` job guards, `VERTEX_*`
+On upgrade, compare the shim and thin caller with the matching Fullsend
+scaffold. Retain the `migtools/crane` job guards, `VERTEX_*`
 variable mappings, and selected secret forwarding. Update workflow commit
 pins and all six fleet harness commit/integrity pins together. Inspect upstream
 model aliases, persona frontmatter, and the fleet Vertex environment for changes
 to the required model access, then run lint and actionlint.
 The inherited fleet harnesses already pin their sandbox images by digest.
 
-The v0.57.1 event shim, manual prioritize caller, and their reusable workflow
-interfaces are unchanged from v0.57.0. This upgrade changes their commit pins
-and all six harness URLs and integrity hashes. The new harnesses supply the
-updated sandbox image digests; there is no separate image pin in Crane.
-The existing GitHub Apps, repository variables, and WIF provider remain the
-installation inputs.
+Crane uses the upstream `workflow_run` bridge for fork reviews. Its fork stub
+omits the `closed` event because retro is request-only. Both v0.59.0 reusable
+workflows accept the inputs used by Crane. The fleet harnesses supply the
+updated sandbox image digests. On GitHub, new triage, review, prioritize, and risk assessment
+results are posted as new comments and older results are minimized.
 
-Check configuration changes from the repository root with Fullsend v0.57.1
+Check configuration changes from the repository root with Fullsend v0.59.0
 and actionlint:
 
 ```bash
 fullsend lint --forge github
-actionlint .github/workflows/fullsend.yaml .github/workflows/prioritize.yml .github/workflows/vertex-wif-smoke-test.yml
+actionlint .github/workflows/fullsend.yaml .github/workflows/fullsend-fork-pr.yaml .github/workflows/prioritize.yml .github/workflows/vertex-wif-smoke-test.yml
 git diff --check
 ```
 
@@ -241,8 +248,8 @@ Lint resolves the six pinned harnesses and their dependencies. It may report
 deprecations from upstream harnesses; inspect their origins before changing
 repository configuration.
 
-Release notes: [Fullsend v0.57.1](https://github.com/fullsend-ai/fullsend/releases/tag/v0.57.1)
-and [fleet agents v0.57.1](https://github.com/fullsend-ai/agents/releases/tag/v0.57.1).
+Release notes: [Fullsend v0.59.0](https://github.com/fullsend-ai/fullsend/releases/tag/v0.59.0)
+and [fleet agents v0.59.0](https://github.com/fullsend-ai/agents/releases/tag/v0.59.0).
 
 For deployment plans, test results, and pilot findings, see the
 [Fullsend deployment and testing notes](https://github.com/aufi/move-crane/tree/main/fullsend-ai).

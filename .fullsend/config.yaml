@@ -19,13 +19,13 @@ inference:
 tracker:
   github:
     allowed_targets:
-      repos:
-        - migtools/crane
+      orgs:
+        - migtools
 
 # Use role-specific models, disable triage auto-code, and keep retro/prioritize request-only.
 agents:
   - name: triage
-    source: https://raw.githubusercontent.com/fullsend-ai/agents/ea29de9bb8b1729b04c0597b48a5c7aae62deb71/harness/triage.yaml#sha256=ce30d5eea5c13c7cf33a7feffa9342d33cb918d485d0587c1030e04766884a0d
+    source: https://raw.githubusercontent.com/fullsend-ai/agents/0dd8e37b7d97dad1fb011c045fcbddfbe063f36d/harness/triage.yaml#sha256=6d8756a6f9b12497450df70645d3edc87777b4e904051dba9b7274e1fc38faba
     enabled: true
     model: claude-sonnet-4-6
     harness:
@@ -35,7 +35,7 @@ agents:
         sandbox:
           TRIAGE_AUTO_CODE: "off"
   - name: review
-    source: https://raw.githubusercontent.com/fullsend-ai/agents/ea29de9bb8b1729b04c0597b48a5c7aae62deb71/harness/review.yaml#sha256=c31ab2ff59b288ad1b8e3755751549c00c1606649cdb239bbbe5df58ba6f3112
+    source: https://raw.githubusercontent.com/fullsend-ai/agents/0dd8e37b7d97dad1fb011c045fcbddfbe063f36d/harness/review.yaml#sha256=405a48105487313c0801282fe90d88a5c814821b79f8bd07ca8f1cf4accbf8b7
     enabled: true
     runtime: pi
     model: anthropic-vertex/claude-sonnet-4-6
@@ -63,16 +63,16 @@ agents:
           REVIEW_RISK_ASSESSMENT_ENABLED: "true"
           REVIEW_RISK_VERDICT_THRESHOLD: "1"
   - name: code
-    source: https://raw.githubusercontent.com/fullsend-ai/agents/ea29de9bb8b1729b04c0597b48a5c7aae62deb71/harness/code.yaml#sha256=cfa49d4677cc4d6544fcf878e05b0f95620bbb62907289dbc5a22681a7679976
+    source: https://raw.githubusercontent.com/fullsend-ai/agents/0dd8e37b7d97dad1fb011c045fcbddfbe063f36d/harness/code.yaml#sha256=fb0dfe7da5b1465dd8e536131f905ffdaa6784e0200e314ebdee10ee8bce7147
     enabled: true
     runtime: claude
     model: opus
   - name: fix
-    source: https://raw.githubusercontent.com/fullsend-ai/agents/ea29de9bb8b1729b04c0597b48a5c7aae62deb71/harness/fix.yaml#sha256=994955a340553f30e8a0a43bb438af19c765d6986e5d54cee4783f6cc8b40315
+    source: https://raw.githubusercontent.com/fullsend-ai/agents/0dd8e37b7d97dad1fb011c045fcbddfbe063f36d/harness/fix.yaml#sha256=e555d73d0bb7388d8811c7446b58d95cd50923d33406de4b4837867e6792b24a
     enabled: true
     model: claude-sonnet-4-6
   - name: retro
-    source: https://raw.githubusercontent.com/fullsend-ai/agents/ea29de9bb8b1729b04c0597b48a5c7aae62deb71/harness/retro.yaml#sha256=89e2b4c57ef53b23b8964edbf204f7ab9bda18a6119803eb5d100b0869bfca53
+    source: https://raw.githubusercontent.com/fullsend-ai/agents/0dd8e37b7d97dad1fb011c045fcbddfbe063f36d/harness/retro.yaml#sha256=4681f2d5ddf9093f4f109ec9e0628f65eafee9d08985e78bc9b0f9bb3c94f9e0
     enabled: true
     model: claude-sonnet-4-6
     trigger: >-
@@ -81,7 +81,7 @@ agents:
       && event.transition.comment.command == "/fs-retro"
       && event.actor.kind == "human"
   - name: prioritize
-    source: https://raw.githubusercontent.com/fullsend-ai/agents/ea29de9bb8b1729b04c0597b48a5c7aae62deb71/harness/prioritize.yaml#sha256=6e17b6be217be53775b54cf19a7d025c458186fd5cd36d8061800f5d5e7e1060
+    source: https://raw.githubusercontent.com/fullsend-ai/agents/0dd8e37b7d97dad1fb011c045fcbddfbe063f36d/harness/prioritize.yaml#sha256=f4b0b6ac001135804c334655e05e9ece79f8abfaa04d137f74373bf55b34819e
     enabled: true
     runtime: pi
     model: google-vertex/gemini-3.8-flash

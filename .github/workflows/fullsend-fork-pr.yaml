@@ -1,0 +1,20 @@
+# Based on Fullsend v0.59.0 .github/workflows/fullsend-fork-pr.yaml.
+# Crane forwards fork review events only; retro remains request-only.
+# The fork controls this workflow. It gets no permissions, checks out nothing,
+# and uploads nothing. The default-branch shim uses GitHub's run metadata.
+name: fullsend-fork-pr
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+
+permissions: {}
+
+jobs:
+  fork-pr:
+    if: github.event.pull_request.head.repo.id != github.repository_id
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Hand the event to the fullsend workflow
+        run: echo "Fork pull request event recorded; the fullsend workflow resolves it from the default branch."
