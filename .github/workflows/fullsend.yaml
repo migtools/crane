@@ -1,6 +1,8 @@
-# Based on Fullsend v0.57.1 internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml.
+# Based on Fullsend v0.59.0 internal/scaffold/fullsend-repo/templates/shim-per-repo.yaml.
 # Local changes restrict execution to migtools/crane, read Vertex identifiers
 # from repository variables, and forward optional runner/telemetry secrets.
+# The fork PR stub supplies no secrets or artifacts. The default-branch
+# workflow uses GitHub run metadata and lets upstream authorize the PR author.
 # Refresh the complete shim on upgrade.
 name: fullsend
 
@@ -13,6 +15,9 @@ on:
     types: [opened, synchronize, ready_for_review, closed, labeled, unlabeled]
   pull_request_review:
     types: [submitted]
+  workflow_run:
+    workflows: [fullsend-fork-pr]
+    types: [completed]
 
 permissions: {}
 
@@ -26,6 +31,11 @@ jobs:
        || github.event.pull_request.head.repo.id == github.repository_id)
       && (github.event_name != 'issue_comment'
        || startsWith(github.event.comment.body, '/fs-'))
+      && (github.event_name != 'workflow_run'
+       || (github.event.workflow_run.event == 'pull_request'
+        && github.event.workflow_run.conclusion == 'success'
+        && github.event.workflow_run.path == '.github/workflows/fullsend-fork-pr.yaml'
+        && github.event.workflow_run.head_repository.id != github.repository_id))
     permissions:
       actions: write
       id-token: write
@@ -33,7 +43,7 @@ jobs:
       issues: write
       packages: read
       pull-requests: write
-    uses: fullsend-ai/fullsend/.github/workflows/reusable-dispatch.yml@d11de3ea0dde5aa652110b6716c19e000c426df7 # v0.57.1
+    uses: fullsend-ai/fullsend/.github/workflows/reusable-dispatch.yml@e52203228ec2d34aa58ca3b2a60727a29f74e981 # v0.59.0
     with:
       event_action: ${{ github.event.action }}
       mint_url: ${{ vars.FULLSEND_MINT_URL }}
