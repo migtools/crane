@@ -667,11 +667,11 @@ func (o *Options) ensureStagesHaveOutput(orchestrator *internalTransform.Orchest
 
 			selector := internalTransform.StageSelector{Stages: []string{stage.DirName}}
 			stageResult, err := orchestrator.RunMultiStage(selector)
+			result.Add(stageResult)
 			if err != nil {
 				log.Debugf("Failed to run stage %q: %v", stage.DirName, err)
 				return result, fmt.Errorf("failed to run stage %s: %w", stage.DirName, err)
 			}
-			result.Add(stageResult)
 
 			log.Infof("Stage %s completed successfully", stage.DirName)
 		} else {
@@ -956,10 +956,10 @@ func (o *Options) resolveAndValidateStages(
 		// Try creating explicit custom stage (e.g., "50_CustomEdits")
 		if err := internalTransform.ValidateStageName(requested); err == nil {
 			result, err := o.createCustomStageWithExplicitName(requested, orchestrator, transformDir, log)
+			prerequisiteResult.Add(result)
 			if err != nil {
 				return nil, prerequisiteResult, err
 			}
-			prerequisiteResult.Add(result)
 			resolved = append(resolved, requested)
 			seen[requested] = true
 			continue
@@ -994,10 +994,10 @@ func (o *Options) resolveAndValidateStages(
 			}
 
 			stageName, result, err := o.createCustomStageWithAutoPriority(requested, nextPriority, orchestrator, transformDir, log)
+			prerequisiteResult.Add(result)
 			if err != nil {
 				return nil, prerequisiteResult, err
 			}
-			prerequisiteResult.Add(result)
 			resolved = append(resolved, stageName)
 			seen[stageName] = true
 			nextPriority += 10
@@ -1027,10 +1027,10 @@ func (o *Options) resolveAndValidateStages(
 		}
 
 		stageName, result, err := o.createPluginStage(matchedPlugin.Metadata().Name, nextPriority, orchestrator, transformDir, log)
+		prerequisiteResult.Add(result)
 		if err != nil {
 			return nil, prerequisiteResult, err
 		}
-		prerequisiteResult.Add(result)
 
 		resolved = append(resolved, stageName)
 		seen[stageName] = true

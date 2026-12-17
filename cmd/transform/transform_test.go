@@ -948,6 +948,42 @@ data:
 	}
 }
 
+func TestResolveAndValidateStages_RetainsPrerequisiteCountsOnStageCreationError(t *testing.T) {
+	env := newResolveStagesTestEnv(t)
+
+	makeExportResource(t, env.ExportDir, "ConfigMap__v1_default_settings", `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: default
+data:
+  key: value
+`)
+	if err := os.MkdirAll(filepath.Join(env.TransformDir, "10_Custom"), 0755); err != nil {
+		t.Fatalf("failed to create prerequisite stage: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(env.TransformDir, "20_NewCustom"), []byte("not a directory"), 0644); err != nil {
+		t.Fatalf("failed to create blocking file: %v", err)
+	}
+	env.Orchestrator.ExportDir = env.ExportDir
+	env.Orchestrator.Overwrite = true
+
+	_, prerequisiteResult, err := env.Options.resolveAndValidateStages(
+		[]string{"20_NewCustom"},
+		env.Orchestrator,
+		env.TransformDir,
+		env.PluginDir,
+		env.Log,
+	)
+	if err == nil {
+		t.Fatal("expected stage creation to fail because its path is a regular file")
+	}
+	if prerequisiteResult.FilesWritten != 1 {
+		t.Errorf("prerequisite FilesWritten = %d, want 1 after stage creation error", prerequisiteResult.FilesWritten)
+	}
+}
+
 // Test that base name without priority prefix creates new stage if none exists
 func TestResolveAndValidateStages_BaseNameCreatesNewStage(t *testing.T) {
 	env := newResolveStagesTestEnv(t)
