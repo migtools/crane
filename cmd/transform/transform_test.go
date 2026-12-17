@@ -1,15 +1,18 @@
 package transform
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	jsonpatch "github.com/evanphx/json-patch"
 	cranelib "github.com/konveyor/crane-lib/transform"
 	"github.com/konveyor/crane/internal/flags"
 	internalTransform "github.com/konveyor/crane/internal/transform"
 	"github.com/sirupsen/logrus"
+	genericclioptions "k8s.io/cli-runtime/pkg/genericclioptions"
 )
 
 // resolveStagesTestEnv contains test environment for resolveAndValidateStages tests
@@ -589,7 +592,7 @@ func TestResolveAndValidateStages_CustomStageCreation(t *testing.T) {
 				NewlyCreatedStages: make(map[string]bool),
 			}
 
-			resolved, err := o.resolveAndValidateStages(
+			resolved, _, err := o.resolveAndValidateStages(
 				[]string{tt.requestedStage},
 				subOrchestrator,
 				subTransformDir,
@@ -696,7 +699,7 @@ func TestResolveAndValidateStages_MultipleCustomStages(t *testing.T) {
 	// Request multiple custom stages
 	requestedStages := []string{"20_FirstCustom", "30_SecondCustom", "40_ThirdCustom"}
 
-	resolved, err := o.resolveAndValidateStages(
+	resolved, _, err := o.resolveAndValidateStages(
 		requestedStages,
 		orchestrator,
 		transformDir,
@@ -773,7 +776,7 @@ func TestResolveAndValidateStages_CustomStageRequiresPreviousStageOutput(t *test
 
 	// Request a custom stage
 	// This should fail because the previous stage (10_KubernetesPlugin) has no output
-	_, err := o.resolveAndValidateStages(
+	_, _, err := o.resolveAndValidateStages(
 		[]string{"50_CustomModifications"},
 		orchestrator,
 		transformDir,
@@ -839,7 +842,7 @@ func TestResolveAndValidateStages_CustomStageWithPreviousStageOutput(t *testing.
 
 	// Request a custom stage
 	// This should succeed because the previous stage has output
-	resolved, err := o.resolveAndValidateStages(
+	resolved, _, err := o.resolveAndValidateStages(
 		[]string{"50_CustomModifications"},
 		orchestrator,
 		transformDir,
@@ -880,7 +883,7 @@ func TestResolveAndValidateStages_BaseNameFindsExistingStage(t *testing.T) {
 		t.Fatalf("failed to create existing stage dir: %v", err)
 	}
 
-	resolved, err := env.Options.resolveAndValidateStages(
+	resolved, _, err := env.Options.resolveAndValidateStages(
 		[]string{"CustomStage"},
 		env.Orchestrator,
 		env.TransformDir,
@@ -905,6 +908,82 @@ func TestResolveAndValidateStages_BaseNameFindsExistingStage(t *testing.T) {
 	}
 }
 
+func TestResolveAndValidateStages_ReportsPrerequisiteStageCounts(t *testing.T) {
+	env := newResolveStagesTestEnv(t)
+
+	makeExportResource(t, env.ExportDir, "ConfigMap__v1_default_settings", `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: default
+data:
+  key: value
+`)
+
+	if err := os.MkdirAll(filepath.Join(env.TransformDir, "10_Custom"), 0755); err != nil {
+		t.Fatalf("failed to create prerequisite stage: %v", err)
+	}
+	env.Orchestrator.ExportDir = env.ExportDir
+	env.Orchestrator.Overwrite = true
+
+	resolved, prerequisiteResult, err := env.Options.resolveAndValidateStages(
+		[]string{"20_NewCustom"},
+		env.Orchestrator,
+		env.TransformDir,
+		env.PluginDir,
+		env.Log,
+	)
+	if err != nil {
+		t.Fatalf("resolveAndValidateStages() returned error: %v", err)
+	}
+	if len(resolved) != 1 || resolved[0] != "20_NewCustom" {
+		t.Fatalf("resolved stages = %v, want [20_NewCustom]", resolved)
+	}
+	if prerequisiteResult.FilesWritten != 1 {
+		t.Errorf("prerequisite FilesWritten = %d, want 1", prerequisiteResult.FilesWritten)
+	}
+	if prerequisiteResult.WhiteoutsCreated != 0 {
+		t.Errorf("prerequisite WhiteoutsCreated = %d, want 0", prerequisiteResult.WhiteoutsCreated)
+	}
+}
+
+func TestResolveAndValidateStages_RetainsPrerequisiteCountsOnStageCreationError(t *testing.T) {
+	env := newResolveStagesTestEnv(t)
+
+	makeExportResource(t, env.ExportDir, "ConfigMap__v1_default_settings", `
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: settings
+  namespace: default
+data:
+  key: value
+`)
+	if err := os.MkdirAll(filepath.Join(env.TransformDir, "10_Custom"), 0755); err != nil {
+		t.Fatalf("failed to create prerequisite stage: %v", err)
+	}
+	if err := os.WriteFile(filepath.Join(env.TransformDir, "20_NewCustom"), []byte("not a directory"), 0644); err != nil {
+		t.Fatalf("failed to create blocking file: %v", err)
+	}
+	env.Orchestrator.ExportDir = env.ExportDir
+	env.Orchestrator.Overwrite = true
+
+	_, prerequisiteResult, err := env.Options.resolveAndValidateStages(
+		[]string{"20_NewCustom"},
+		env.Orchestrator,
+		env.TransformDir,
+		env.PluginDir,
+		env.Log,
+	)
+	if err == nil {
+		t.Fatal("expected stage creation to fail because its path is a regular file")
+	}
+	if prerequisiteResult.FilesWritten != 1 {
+		t.Errorf("prerequisite FilesWritten = %d, want 1 after stage creation error", prerequisiteResult.FilesWritten)
+	}
+}
+
 // Test that base name without priority prefix creates new stage if none exists
 func TestResolveAndValidateStages_BaseNameCreatesNewStage(t *testing.T) {
 	env := newResolveStagesTestEnv(t)
@@ -920,7 +999,7 @@ func TestResolveAndValidateStages_BaseNameCreatesNewStage(t *testing.T) {
 		t.Fatalf("failed to create existing stage output dir: %v", err)
 	}
 
-	resolved, err := env.Options.resolveAndValidateStages(
+	resolved, _, err := env.Options.resolveAndValidateStages(
 		[]string{"MyCustomStage"},
 		env.Orchestrator,
 		env.TransformDir,
@@ -965,7 +1044,7 @@ func TestResolveAndValidateStages_BaseNameAmbiguousError(t *testing.T) {
 		t.Fatalf("failed to create stage 2 dir: %v", err)
 	}
 
-	_, err := env.Options.resolveAndValidateStages(
+	_, _, err := env.Options.resolveAndValidateStages(
 		[]string{"CustomStage"},
 		env.Orchestrator,
 		env.TransformDir,
@@ -992,7 +1071,7 @@ func TestResolveAndValidateStages_BaseNameAmbiguousError(t *testing.T) {
 func TestResolveAndValidateStages_MultipleBaseNamesIncrementPriority(t *testing.T) {
 	env := newResolveStagesTestEnv(t)
 
-	resolved, err := env.Options.resolveAndValidateStages(
+	resolved, _, err := env.Options.resolveAndValidateStages(
 		[]string{"FirstStage", "SecondStage", "ThirdStage"},
 		env.Orchestrator,
 		env.TransformDir,
@@ -1334,5 +1413,216 @@ func TestValidate_MissingExportDir_FailsBeforeRun(t *testing.T) {
 	// Validate should not create transform artifacts.
 	if _, statErr := os.Stat(transformDir); !os.IsNotExist(statErr) {
 		t.Fatalf("expected transform dir to not exist after validation failure, got stat err: %v", statErr)
+	}
+}
+
+// newTestTransformOptions builds an Options wired to a bytes.Buffer for ErrOut.
+// transformDir must exist; exportDir must exist and have at least one YAML file for the banner count.
+func newTestTransformOptions(t *testing.T, transformDir, exportDir string, errOut *bytes.Buffer) *Options {
+	t.Helper()
+	log := logrus.New()
+	log.SetOutput(os.Stderr)
+	gf := &flags.GlobalFlags{}
+	return &Options{
+		cobraGlobalFlags: gf,
+		globalFlags:      gf,
+		log:              log,
+		IOStreams: genericclioptions.IOStreams{
+			In:     os.Stdin,
+			Out:    os.Stdout,
+			ErrOut: errOut,
+		},
+		Flags: Flags{
+			ExportDir:    exportDir,
+			TransformDir: transformDir,
+			PluginDir:    t.TempDir(), // empty dir → no binary plugins
+			Overwrite:    true,
+		},
+	}
+}
+
+// makeExportResource writes a minimal YAML resource file to dir.
+func makeExportResource(t *testing.T, dir, name, yaml string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(dir, name+".yaml"), []byte(yaml), 0644); err != nil {
+		t.Fatalf("failed to write export resource: %v", err)
+	}
+}
+
+// makeTransformStage creates a minimal kustomize stage directory.
+func makeTransformStageDir(t *testing.T, transformDir, stageName string) {
+	t.Helper()
+	stageDir := filepath.Join(transformDir, stageName)
+	if err := os.MkdirAll(stageDir, 0755); err != nil {
+		t.Fatalf("failed to create stage dir: %v", err)
+	}
+	kustomize := `resources: []`
+	if err := os.WriteFile(filepath.Join(stageDir, "kustomization.yaml"), []byte(kustomize), 0644); err != nil {
+		t.Fatalf("failed to write kustomization.yaml: %v", err)
+	}
+}
+
+func TestRunCommandOutput_BannerAndSummary(t *testing.T) {
+	tmpDir := t.TempDir()
+	exportDir := filepath.Join(tmpDir, "export")
+	transformDir := filepath.Join(tmpDir, "transform")
+
+	if err := os.MkdirAll(exportDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(transformDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write one export resource
+	makeExportResource(t, exportDir, "Deployment_apps_v1_ns_web", `
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: ns
+spec:
+  replicas: 1
+`)
+
+	// Create a stage that accepts the export resource
+	stageDir := filepath.Join(transformDir, "10_KubernetesPlugin")
+	if err := os.MkdirAll(stageDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	inputDir := filepath.Join(stageDir, "input")
+	if err := os.MkdirAll(inputDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	kustomizationYAML := `resources: []`
+	if err := os.WriteFile(filepath.Join(stageDir, "kustomization.yaml"), []byte(kustomizationYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	var errOut bytes.Buffer
+	o := newTestTransformOptions(t, transformDir, exportDir, &errOut)
+
+	// run() may fail (krusty build with empty kustomization is OK — it returns no resources)
+	// but banner and summary should still print on success path
+	// Use a minimal kustomize stage that succeeds with 0 output
+	err := o.run()
+	// Even if no stages produce output, the banner must appear
+	output := errOut.String()
+
+	if !strings.Contains(output, "crane transform") {
+		t.Errorf("expected banner 'crane transform' in ErrOut, got:\n%s", output)
+	}
+	if !strings.Contains(output, "export-dir") {
+		t.Errorf("expected 'export-dir' in banner, got:\n%s", output)
+	}
+	if !strings.Contains(output, "plugins") {
+		t.Errorf("expected 'plugins' in banner, got:\n%s", output)
+	}
+	if !strings.Contains(output, "files") {
+		t.Errorf("expected 'files' in banner, got:\n%s", output)
+	}
+
+	// Banner must appear regardless of success/failure.
+	// Summary must appear on success — fail the test if the run failed so a
+	// regression that prevents completion cannot silently pass this test.
+	if err != nil {
+		t.Fatalf("expected run() to succeed but got error: %v\noutput:\n%s", err, output)
+	}
+	if !strings.Contains(output, "Summary") {
+		t.Errorf("expected 'Summary' in ErrOut, got:\n%s", output)
+	}
+	if !strings.Contains(output, "transform files written") {
+		t.Errorf("expected 'transform files written' in summary, got:\n%s", output)
+	}
+	if !strings.Contains(output, "ignored patches") {
+		t.Errorf("expected 'ignored patches' in summary, got:\n%s", output)
+	}
+	if _, err := os.Stat(filepath.Join(transformDir, "ignored-patches-report.yaml")); err != nil {
+		t.Errorf("expected ignored patches report to be written: %v", err)
+	}
+	if !strings.Contains(output, "duration") {
+		t.Errorf("expected 'duration' in summary, got:\n%s", output)
+	}
+}
+
+func TestWriteIgnoredPatchesReport(t *testing.T) {
+	patches, err := jsonpatch.DecodePatch([]byte(`[{"op":"replace","path":"/data/setting","value":"old"}]`))
+	if err != nil {
+		t.Fatalf("failed to decode test patch: %v", err)
+	}
+
+	reportPath, err := writeIgnoredPatchesReport(t.TempDir(), []internalTransform.IgnoredPatch{{
+		Stage:     "10_TestPlugin",
+		Resource:  "ConfigMap__v1_default_settings.yaml",
+		Plugin:    "LowerPriorityPlugin",
+		Operation: patches[0],
+	}})
+	if err != nil {
+		t.Fatalf("writeIgnoredPatchesReport() returned error: %v", err)
+	}
+
+	report, err := os.ReadFile(reportPath)
+	if err != nil {
+		t.Fatalf("failed to read report: %v", err)
+	}
+	for _, expected := range []string{"ignoredPatches:", "10_TestPlugin", "LowerPriorityPlugin", "/data/setting"} {
+		if !strings.Contains(string(report), expected) {
+			t.Errorf("report missing %q:\n%s", expected, report)
+		}
+	}
+}
+
+func TestRunCommandOutput_ProgressFunc(t *testing.T) {
+	tmpDir := t.TempDir()
+	exportDir := filepath.Join(tmpDir, "export")
+	transformDir := filepath.Join(tmpDir, "transform")
+
+	if err := os.MkdirAll(exportDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(transformDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Directly test that Orchestrator.ProgressFunc is called per resource
+	var calls []int
+	orch := &internalTransform.Orchestrator{
+		Log:                logrus.New(),
+		ExportDir:          exportDir,
+		TransformDir:       transformDir,
+		PluginDir:          t.TempDir(),
+		NewlyCreatedStages: map[string]bool{"10_Test": true},
+		ProgressFunc: func(processed, total int, filename string) {
+			calls = append(calls, processed)
+		},
+	}
+
+	// Create a stage
+	stageDir := filepath.Join(transformDir, "10_Test")
+	if err := os.MkdirAll(stageDir, 0755); err != nil {
+		t.Fatal(err)
+	}
+	kustomizationYAML := `resources: []`
+	if err := os.WriteFile(filepath.Join(stageDir, "kustomization.yaml"), []byte(kustomizationYAML), 0644); err != nil {
+		t.Fatal(err)
+	}
+
+	// Write 3 export resources
+	for i, res := range []string{"dep1", "dep2", "dep3"} {
+		yaml := `apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: ` + res + `
+  namespace: ns` + string(rune('0'+i)) + `
+spec:
+  replicas: 1
+`
+		makeExportResource(t, exportDir, "Deployment_apps_v1_ns_"+res, yaml)
+	}
+
+	_, _ = orch.RunMultiStage(internalTransform.StageSelector{})
+	// ProgressFunc should have been called once per resource (3 total)
+	if len(calls) != 3 {
+		t.Errorf("ProgressFunc called %d times, want 3", len(calls))
 	}
 }

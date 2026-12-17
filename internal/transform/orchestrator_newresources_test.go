@@ -53,7 +53,7 @@ func TestTransformResources_SingleNewResource(t *testing.T) {
 		PluginName: "BuildConfigPlugin",
 	}
 
-	artifacts, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*buildConfig})
+	artifacts, _, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*buildConfig})
 	if err != nil {
 		t.Fatalf("transformResources failed: %v", err)
 	}
@@ -134,7 +134,7 @@ func TestTransformResources_WhiteoutWithReplacement(t *testing.T) {
 		PluginName: "BuildConfigPlugin",
 	}
 
-	artifacts, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*buildConfig})
+	artifacts, _, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*buildConfig})
 	if err != nil {
 		t.Fatalf("transformResources failed: %v", err)
 	}
@@ -184,7 +184,7 @@ func TestTransformResources_InvalidNewResource_MissingKind(t *testing.T) {
 		PluginName: "InvalidPlugin",
 	}
 
-	_, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*input})
+	_, _, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*input})
 	if err == nil {
 		t.Fatal("Expected error for missing kind")
 	}
@@ -224,7 +224,7 @@ func TestTransformResources_InvalidNewResource_MissingName(t *testing.T) {
 		PluginName: "InvalidPlugin",
 	}
 
-	_, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*input})
+	_, _, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*input})
 	if err == nil {
 		t.Fatal("Expected error for missing name")
 	}
@@ -263,7 +263,7 @@ func TestTransformResources_InvalidNewResource_MissingAPIVersion(t *testing.T) {
 		PluginName: "InvalidPlugin",
 	}
 
-	_, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*input})
+	_, _, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*input})
 	if err == nil {
 		t.Fatal("Expected error for missing apiVersion")
 	}
@@ -297,7 +297,7 @@ func TestTransformResources_EmptyNewResources(t *testing.T) {
 		PluginName: "OldPlugin",
 	}
 
-	artifacts, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*configMap})
+	artifacts, _, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*configMap})
 	if err != nil {
 		t.Fatalf("transformResources failed: %v", err)
 	}
@@ -344,7 +344,7 @@ func TestTransformResources_SkeletonHasMinimalFields(t *testing.T) {
 
 	stage := Stage{DirName: "10_TestPlugin", PluginName: "TestPlugin"}
 
-	artifacts, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*input})
+	artifacts, _, err := o.transformResources(stage, mockPlugin, []unstructured.Unstructured{*input})
 	if err != nil {
 		t.Fatalf("transformResources failed: %v", err)
 	}

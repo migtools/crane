@@ -171,22 +171,29 @@ crane transform
 Example output (abbreviated):
 
 ```text
-INFO[0000] No existing stages found, creating default stages for 1 plugin(s)
-INFO[0000] Creating default stage for plugin: KubernetesPlugin -> 10_KubernetesPlugin
-INFO[0000] Created 1 default stage(s): [10_KubernetesPlugin]
-INFO[0000] Populating and executing all default stages
-INFO[0000] Executing stage 1/1: 10_KubernetesPlugin
-INFO[0000] Stage 10_KubernetesPlugin: loaded 10 input resource(s)
-INFO[0000] Stage 10_KubernetesPlugin: produced 4 output resource(s)
-INFO[0000] Successfully completed 1 stage(s)
+crane transform
+export-dir:    export
+transform-dir: transform
+plugins:       1 loaded (0 skipped)
+files:         10 YAML documents to process
+
+[  10/10] 100%  v1_configmap_shop_env.yaml
+
+Summary
+-------
+transform files written: 4
+whiteouts created:       0
+duration:                1s
+Done.
 ```
 
 What you can expect to see:
 
-- Default stage creation logs when no stages exist yet
-- Stage execution progress (for example, `Executing stage 1/1: 10_KubernetesPlugin`)
-- Input and output resource counts per stage
-- A success line indicating all stages completed
+- A banner showing export-dir, transform-dir, plugin count, and total YAML document count
+- An in-place progress line (`[n/N] pct%  filename`) that updates as resources are processed
+- A `Summary` section with files written, whiteouts created, and duration
+- Stage creation logs (e.g. `Creating default stage for plugin: KubernetesPlugin -> 10_KubernetesPlugin`) only on first run when no stages exist yet — these are Info level
+- Per-stage and per-resource details available with `--debug`
 - Stage artifacts in `transform/10_KubernetesPlugin/`: `input/`, `patches/`, `output/`, `kustomization.yaml`
 
 Stage naming uses numeric prefixes to control order. `10_KubernetesPlugin` runs before `25_CustomStage`. Crane executes stages from lowest number to highest.
