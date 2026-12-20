@@ -1,0 +1,25 @@
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: webapp-1
+  namespace: buildconfig-batch
+  labels:
+    app: batch-demo
+spec:
+  runPolicy: Parallel
+  source:
+    type: Git
+    git:
+      uri: https://github.com/docker/welcome-to-docker.git
+      ref: main
+    contextDir: .
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Dockerfile
+  output:
+    to:
+      kind: DockerImage
+      name: ttl.sh/crane-batch-webapp-1:1h
+    pushSecret:
+      name: batch-push-secret

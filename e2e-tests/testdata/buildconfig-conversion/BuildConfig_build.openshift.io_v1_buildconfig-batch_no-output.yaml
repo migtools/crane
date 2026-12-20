@@ -1,0 +1,17 @@
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: no-output
+  namespace: buildconfig-batch
+  labels:
+    app: batch-demo
+spec:
+  source:
+    type: Git
+    git:
+      uri: https://github.com/docker/welcome-to-docker.git
+      ref: main
+  strategy:
+    type: Docker
+    dockerStrategy:
+      dockerfilePath: Dockerfile
