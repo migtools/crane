@@ -107,6 +107,8 @@ metadata:
 		Expect(ApplyOutputToTarget(kubectlTgt, namespace, paths.OutputDir)).NotTo(HaveOccurred())
 
 		By("Verify custom SA token secret is present on target with correct type and data")
-		Expect(VerifySecret(kubectlTgt, namespace, "app-sa-token", "kubernetes.io/service-account-token", map[string]string{})).NotTo(HaveOccurred())
+		Eventually(func() error {
+			return VerifySecret(kubectlTgt, namespace, "app-sa-token", "kubernetes.io/service-account-token", map[string]string{})
+		}, "30s", "2s").Should(Succeed())
 	})
 })
