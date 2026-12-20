@@ -14,7 +14,7 @@ import (
 )
 
 var _ = Describe("Migrate custom SA token secret", func() {
-	It("[MTA-675] custom SA token secret migrates as-is with correct type", Label("tier1"), func() {
+	It("[MTA-930] custom SA token secret migrates as-is with correct type", Label("tier1"), func() {
 		namespace := "crane-custom-sa-token-test"
 
 		scenario := NewMigrationScenario(
