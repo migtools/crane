@@ -79,6 +79,11 @@ metadata:
 			return GetSecretData(kubectlSrc, namespace, "app-sa-token")
 		}, "30s", "2s").ShouldNot(BeEmpty())
 
+		By("Capture source SA token secret data")
+		srcData, err := GetSecretData(kubectlSrc, namespace, "app-sa-token")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(srcData["token"]).NotTo(BeEmpty())
+
 		runner := scenario.Crane
 		runner.WorkDir = paths.TempDir
 
@@ -97,6 +102,11 @@ metadata:
 		matches, err := filepath.Glob(filepath.Join(paths.OutputDir, "resources", namespace, "Secret__*_app-sa-token.yaml"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(matches).NotTo(BeEmpty(), "expected manifest for custom SA token secret in output directory")
+
+		By("Verify output manifest contains stale token data from source (crane migrates as-is)")
+		manifestContent, err := os.ReadFile(matches[0])
+		Expect(err).NotTo(HaveOccurred())
+		Expect(string(manifestContent)).To(ContainSubstring(srcData["token"]))
 
 		By("Dry-run apply output manifests on target")
 		Expect(kubectlTgt.CreateNamespace(namespace)).NotTo(HaveOccurred())
