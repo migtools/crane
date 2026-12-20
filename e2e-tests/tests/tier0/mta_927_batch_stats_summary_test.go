@@ -46,7 +46,8 @@ type outcomeMeta struct {
 func countOutcomes(outputDir string) map[string]int {
 	counts := map[string]int{}
 	resourcesDir := filepath.Join(outputDir, "resources")
-	Expect(os.Stat(resourcesDir)).NotTo(HaveOccurred(), "apply output must contain a resources/ tree")
+	_, statErr := os.Stat(resourcesDir)
+	Expect(statErr).NotTo(HaveOccurred(), "apply output must contain a resources/ tree")
 
 	err := filepath.Walk(resourcesDir, func(path string, info os.FileInfo, walkErr error) error {
 		if walkErr != nil {
