@@ -352,7 +352,8 @@ func (o *Options) run() error {
 	}
 	defer flushProgressLine()
 
-	orchestrator.ProgressFunc = func(processed, total int, filename string) {
+	orchestrator.FlushProgressFunc = flushProgressLine
+	orchestrator.ProgressFunc = func(stageName string, processed, total int, filename string) {
 		if total == 0 {
 			return
 		}
@@ -363,10 +364,10 @@ func (o *Options) run() error {
 		lastRender = time.Now()
 		pct := processed * 100 / total
 		if isLast {
-			fmt.Fprintf(o.ErrOut, "\r\033[2K[%4d/%d] %3d%%  %s\n", processed, total, pct, filename)
+			fmt.Fprintf(o.ErrOut, "\r\033[2K[%s %4d/%d] %3d%%  %s\n", stageName, processed, total, pct, filename)
 			lineOpen = false
 		} else {
-			fmt.Fprintf(o.ErrOut, "\r\033[2K[%4d/%d] %3d%%  %s", processed, total, pct, filename)
+			fmt.Fprintf(o.ErrOut, "\r\033[2K[%s %4d/%d] %3d%%  %s", stageName, processed, total, pct, filename)
 			lineOpen = true
 		}
 	}
@@ -488,7 +489,7 @@ func (o *Options) run() error {
 		return err
 	}
 	cli.PrintSummary(o.ErrOut, []cli.OutputField{
-		{Label: "resources written", Value: fmt.Sprintf("%d", totalResult.ResourcesWritten)},
+		{Label: "resources written (all stages)", Value: fmt.Sprintf("%d", totalResult.ResourcesWritten)},
 		{Label: "patch files written", Value: fmt.Sprintf("%d", totalResult.PatchFilesWritten)},
 		{Label: "whiteouts created", Value: fmt.Sprintf("%d", totalResult.WhiteoutsCreated)},
 		{Label: "ignored patches", Value: fmt.Sprintf("%d (report: %s)", len(totalResult.IgnoredPatches), ignoredPatchesReportPath)},

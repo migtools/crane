@@ -1,6 +1,7 @@
 package transform
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -74,8 +75,11 @@ type Orchestrator struct {
 	// KustomizeArgs holds additional arguments for embedded kustomize (e.g. helm options)
 	KustomizeArgs []string
 	// ProgressFunc, when non-nil, is called per resource during transform.
-	// processed is 1-based, total is the stage's input count, filename is the resource filename.
-	ProgressFunc func(processed, total int, filename string)
+	// processed is 1-based, total is the stage's input count, and filename is the resource filename.
+	ProgressFunc func(stageName string, processed, total int, filename string)
+	// FlushProgressFunc, when non-nil, ends an in-progress progress line before
+	// diagnostic output is written.
+	FlushProgressFunc func()
 }
 
 func (o *Orchestrator) validateStageOptionalFlags(stages []Stage) error {
@@ -124,6 +128,7 @@ func (o *Orchestrator) resolveOptionalFlags(stage Stage) map[string]string {
 // Each stage runs on the fully applied output of the previous stage
 func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) (TransformResult, error) {
 	var result TransformResult
+	defer o.flushProgress()
 
 	// Load all plugins once at the start
 	allPlugins, err := plugin.GetFilteredPlugins(o.PluginDir, o.SkipPlugins, o.Log)
@@ -149,6 +154,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) (TransformResu
 	}
 
 	if err := o.validateStageOptionalFlags(selectedStages); err != nil {
+		o.flushProgress()
 		o.Log.Errorf("Invalid stage optional flags: %v", err)
 		return result, err
 	}
@@ -245,11 +251,13 @@ func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.U
 	// Get the plugin for this stage (if any)
 	stagePlugin, err := o.getPluginForStage(stage, allPlugins)
 	if err != nil {
+		o.flushProgress()
 		o.Log.Errorf("Stage %s: failed to get plugin: %v", stage.DirName, err)
 		return TransformResult{}, err
 	}
 
 	if err := o.validatePVCRenameConflicts(stage, stagePlugin, inputResources); err != nil {
+		o.flushProgress()
 		o.Log.Errorf("Stage %s: PVC rename validation failed: %v", stage.DirName, err)
 		return TransformResult{}, fmt.Errorf("stage %s: %w", stage.DirName, err)
 	}
@@ -257,6 +265,7 @@ func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.U
 	// Transform all resources through the plugin (or pass-through if no plugin)
 	artifacts, ignoredPatches, err := o.transformResources(stage, stagePlugin, inputResources)
 	if err != nil {
+		o.flushProgress()
 		o.Log.Errorf("Stage %s: failed to transform resources: %v", stage.DirName, err)
 		return TransformResult{}, err
 	}
@@ -293,6 +302,7 @@ func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.U
 	result.PatchFilesWritten += writeResult.PatchFilesWritten
 	result.WhiteoutsCreated += writeResult.WhiteoutsCreated
 	if err != nil {
+		o.flushProgress()
 		o.Log.Errorf("Stage %s: failed to write stage: %v", stage.DirName, err)
 		return result, err
 	}
@@ -329,7 +339,7 @@ func (o *Orchestrator) transformResources(stage Stage, stagePlugin cranelib.Plug
 			return nil, nil, fmt.Errorf("stage %s: failed to run transform for %s: %w", stage.DirName, resourceID, err)
 		}
 		if o.ProgressFunc != nil {
-			o.ProgressFunc(i+1, len(inputResources), file.GetResourceFilename(resource))
+			o.ProgressFunc(stage.DirName, i+1, len(inputResources), file.GetResourceFilename(resource))
 		}
 
 		// Parse TransformFile (JSONPatch) to get patches
@@ -407,6 +417,9 @@ func (o *Orchestrator) transformResources(stage Stage, stagePlugin cranelib.Plug
 }
 
 func decodeIgnoredPatches(stage, resource string, raw []byte) ([]IgnoredPatch, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
 	var ignoredOperations []cranelib.PluginOperation
 	if err := json.Unmarshal(raw, &ignoredOperations); err != nil {
 		return nil, err
@@ -422,6 +435,12 @@ func decodeIgnoredPatches(stage, resource string, raw []byte) ([]IgnoredPatch, e
 		})
 	}
 	return ignoredPatches, nil
+}
+
+func (o *Orchestrator) flushProgress() {
+	if o.FlushProgressFunc != nil {
+		o.FlushProgressFunc()
+	}
 }
 
 func (o *Orchestrator) validatePVCRenameConflicts(stage Stage, stagePlugin cranelib.Plugin, inputResources []unstructured.Unstructured) error {

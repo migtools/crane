@@ -106,6 +106,35 @@ func TestDecodeIgnoredPatches(t *testing.T) {
 	}
 }
 
+func TestDecodeIgnoredPatches_EmptyInput(t *testing.T) {
+	for _, raw := range [][]byte{nil, []byte(""), []byte(" \n\t ")} {
+		ignored, err := decodeIgnoredPatches("10_TestPlugin", "ConfigMap__v1_default_settings.yaml", raw)
+		if err != nil {
+			t.Fatalf("decodeIgnoredPatches(%q) returned error: %v", raw, err)
+		}
+		if len(ignored) != 0 {
+			t.Errorf("decodeIgnoredPatches(%q) returned %d patches, want 0", raw, len(ignored))
+		}
+	}
+}
+
+func TestRunMultiStage_FlushesProgressOnError(t *testing.T) {
+	var flushCalls int
+	orchestrator := &Orchestrator{
+		Log:               logrus.New(),
+		PluginDir:         t.TempDir(),
+		TransformDir:      filepath.Join(t.TempDir(), "missing-transform-dir"),
+		FlushProgressFunc: func() { flushCalls++ },
+	}
+
+	if _, err := orchestrator.RunMultiStage(StageSelector{}); err == nil {
+		t.Fatal("RunMultiStage() succeeded, want an error for a missing transform directory")
+	}
+	if flushCalls != 1 {
+		t.Errorf("FlushProgressFunc called %d times, want 1", flushCalls)
+	}
+}
+
 func TestRunMultiStage_StageOrdering(t *testing.T) {
 	// Create temp directory structure
 	tmpDir, err := os.MkdirTemp("", "orchestrator-test-*")

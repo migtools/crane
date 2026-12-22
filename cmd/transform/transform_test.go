@@ -1531,8 +1531,8 @@ spec:
 	if !strings.Contains(output, "Summary") {
 		t.Errorf("expected 'Summary' in ErrOut, got:\n%s", output)
 	}
-	if !strings.Contains(output, "resources written") {
-		t.Errorf("expected 'resources written' in summary, got:\n%s", output)
+	if !strings.Contains(output, "resources written (all stages)") {
+		t.Errorf("expected 'resources written (all stages)' in summary, got:\n%s", output)
 	}
 	if !strings.Contains(output, "patch files written") {
 		t.Errorf("expected 'patch files written' in summary, got:\n%s", output)
@@ -1589,14 +1589,16 @@ func TestRunCommandOutput_ProgressFunc(t *testing.T) {
 
 	// Directly test that Orchestrator.ProgressFunc is called per resource
 	var calls []int
+	var stages []string
 	orch := &internalTransform.Orchestrator{
 		Log:                logrus.New(),
 		ExportDir:          exportDir,
 		TransformDir:       transformDir,
 		PluginDir:          t.TempDir(),
 		NewlyCreatedStages: map[string]bool{"10_Test": true},
-		ProgressFunc: func(processed, total int, filename string) {
+		ProgressFunc: func(stageName string, processed, total int, filename string) {
 			calls = append(calls, processed)
+			stages = append(stages, stageName)
 		},
 	}
 
@@ -1627,5 +1629,10 @@ spec:
 	// ProgressFunc should have been called once per resource (3 total)
 	if len(calls) != 3 {
 		t.Errorf("ProgressFunc called %d times, want 3", len(calls))
+	}
+	for _, stageName := range stages {
+		if stageName != "10_Test" {
+			t.Errorf("ProgressFunc stage = %q, want %q", stageName, "10_Test")
+		}
 	}
 }
