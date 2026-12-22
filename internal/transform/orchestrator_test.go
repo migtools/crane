@@ -118,6 +118,72 @@ func TestDecodeIgnoredPatches_EmptyInput(t *testing.T) {
 	}
 }
 
+func TestDecodeIgnoredPatches_RealRunnerResponse(t *testing.T) {
+	lowPriorityPatches, err := jsonpatch.DecodePatch([]byte(`[{"op":"replace","path":"/data/setting","value":"low"}]`))
+	if err != nil {
+		t.Fatalf("failed to decode low-priority patch: %v", err)
+	}
+	highPriorityPatches, err := jsonpatch.DecodePatch([]byte(`[{"op":"replace","path":"/data/setting","value":"high"}]`))
+	if err != nil {
+		t.Fatalf("failed to decode high-priority patch: %v", err)
+	}
+
+	runner := cranelib.Runner{
+		Log: logrus.New(),
+		PluginPriorities: map[string]int{
+			"LowPriorityPlugin":  10,
+			"HighPriorityPlugin": 1,
+		},
+	}
+	resource := unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata": map[string]interface{}{
+			"name":      "settings",
+			"namespace": "default",
+		},
+		"data": map[string]interface{}{"setting": "original"},
+	}}
+	response, err := runner.Run(resource, []cranelib.Plugin{
+		runnerContractPlugin{name: "LowPriorityPlugin", patches: lowPriorityPatches},
+		runnerContractPlugin{name: "HighPriorityPlugin", patches: highPriorityPatches},
+	})
+	if err != nil {
+		t.Fatalf("Runner.Run() returned error: %v", err)
+	}
+
+	ignored, err := decodeIgnoredPatches("10_TestPlugin", "ConfigMap__v1_default_settings.yaml", response.IgnoredPatches)
+	if err != nil {
+		t.Fatalf("decodeIgnoredPatches() returned error for a real Runner response: %v", err)
+	}
+	if len(ignored) != 1 {
+		t.Fatalf("expected one ignored patch, got %d", len(ignored))
+	}
+	if ignored[0].Plugin != "LowPriorityPlugin" {
+		t.Errorf("ignored patch plugin = %q, want %q", ignored[0].Plugin, "LowPriorityPlugin")
+	}
+	path, err := ignored[0].Operation.Path()
+	if err != nil {
+		t.Fatalf("ignored operation has invalid path: %v", err)
+	}
+	if path != "/data/setting" {
+		t.Errorf("ignored operation path = %q, want %q", path, "/data/setting")
+	}
+}
+
+type runnerContractPlugin struct {
+	name    string
+	patches jsonpatch.Patch
+}
+
+func (p runnerContractPlugin) Metadata() cranelib.PluginMetadata {
+	return cranelib.PluginMetadata{Name: p.name}
+}
+
+func (p runnerContractPlugin) Run(cranelib.PluginRequest) (cranelib.PluginResponse, error) {
+	return cranelib.PluginResponse{Patches: p.patches}, nil
+}
+
 func TestRunMultiStage_FlushesProgressOnError(t *testing.T) {
 	var flushCalls int
 	orchestrator := &Orchestrator{
