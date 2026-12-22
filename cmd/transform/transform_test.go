@@ -940,8 +940,8 @@ data:
 	if len(resolved) != 1 || resolved[0] != "20_NewCustom" {
 		t.Fatalf("resolved stages = %v, want [20_NewCustom]", resolved)
 	}
-	if prerequisiteResult.FilesWritten != 1 {
-		t.Errorf("prerequisite FilesWritten = %d, want 1", prerequisiteResult.FilesWritten)
+	if prerequisiteResult.ResourcesWritten != 1 {
+		t.Errorf("prerequisite ResourcesWritten = %d, want 1", prerequisiteResult.ResourcesWritten)
 	}
 	if prerequisiteResult.WhiteoutsCreated != 0 {
 		t.Errorf("prerequisite WhiteoutsCreated = %d, want 0", prerequisiteResult.WhiteoutsCreated)
@@ -979,8 +979,8 @@ data:
 	if err == nil {
 		t.Fatal("expected stage creation to fail because its path is a regular file")
 	}
-	if prerequisiteResult.FilesWritten != 1 {
-		t.Errorf("prerequisite FilesWritten = %d, want 1 after stage creation error", prerequisiteResult.FilesWritten)
+	if prerequisiteResult.ResourcesWritten != 1 {
+		t.Errorf("prerequisite ResourcesWritten = %d, want 1 after stage creation error", prerequisiteResult.ResourcesWritten)
 	}
 }
 
@@ -1531,8 +1531,11 @@ spec:
 	if !strings.Contains(output, "Summary") {
 		t.Errorf("expected 'Summary' in ErrOut, got:\n%s", output)
 	}
-	if !strings.Contains(output, "transform files written") {
-		t.Errorf("expected 'transform files written' in summary, got:\n%s", output)
+	if !strings.Contains(output, "resources written") {
+		t.Errorf("expected 'resources written' in summary, got:\n%s", output)
+	}
+	if !strings.Contains(output, "patch files written") {
+		t.Errorf("expected 'patch files written' in summary, got:\n%s", output)
 	}
 	if !strings.Contains(output, "ignored patches") {
 		t.Errorf("expected 'ignored patches' in summary, got:\n%s", output)

@@ -488,7 +488,8 @@ func (o *Options) run() error {
 		return err
 	}
 	cli.PrintSummary(o.ErrOut, []cli.OutputField{
-		{Label: "transform files written", Value: fmt.Sprintf("%d", totalResult.FilesWritten)},
+		{Label: "resources written", Value: fmt.Sprintf("%d", totalResult.ResourcesWritten)},
+		{Label: "patch files written", Value: fmt.Sprintf("%d", totalResult.PatchFilesWritten)},
 		{Label: "whiteouts created", Value: fmt.Sprintf("%d", totalResult.WhiteoutsCreated)},
 		{Label: "ignored patches", Value: fmt.Sprintf("%d (report: %s)", len(totalResult.IgnoredPatches), ignoredPatchesReportPath)},
 		{Label: "duration", Value: duration.String()},

@@ -231,15 +231,17 @@ Printed after all stages complete:
 ```text
 Summary
 -------
-transform files written: 518
-whiteouts created:       2
-duration:                2m 11s
+resources written:   518
+patch files written: 12
+whiteouts created:     2
+duration:              2m 11s
 Done.
 ```
 
 | Field | Description |
 |-------|-------------|
-| `transform files written` | Non-whiteout artifacts written across all stages |
+| `resources written` | Unique non-whiteout resource YAML files written across all stages, after deduplication |
+| `patch files written` | Unique JSONPatch YAML files written across all stages |
 | `whiteouts created` | Resources excluded from the output kustomization (filtered by plugin) |
 | `duration` | Total wall-clock time for the transform run |
 

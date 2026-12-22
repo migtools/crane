@@ -34,9 +34,10 @@ type StageArtifact struct {
 
 // TransformResult holds counts returned from RunMultiStage.
 type TransformResult struct {
-	FilesWritten     int
-	WhiteoutsCreated int
-	IgnoredPatches   []IgnoredPatch
+	ResourcesWritten  int
+	PatchFilesWritten int
+	WhiteoutsCreated  int
+	IgnoredPatches    []IgnoredPatch
 }
 
 // IgnoredPatch identifies an operation discarded while resolving conflicting
@@ -50,7 +51,8 @@ type IgnoredPatch struct {
 
 // Add accumulates counts and ignored-patch details from another transform run.
 func (r *TransformResult) Add(other TransformResult) {
-	r.FilesWritten += other.FilesWritten
+	r.ResourcesWritten += other.ResourcesWritten
+	r.PatchFilesWritten += other.PatchFilesWritten
 	r.WhiteoutsCreated += other.WhiteoutsCreated
 	r.IgnoredPatches = append(r.IgnoredPatches, other.IgnoredPatches...)
 }
@@ -208,11 +210,11 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) (TransformResu
 		// Step 3: Execute transform for this stage (generates transform artifacts)
 		// Note: Input resources will be written to input/ directory by executeStage via writer
 		stageResult, execErr := o.executeStage(stage, inputResources, allPlugins)
+		result.Add(stageResult)
 		if execErr != nil {
 			o.Log.Debugf("Stage %s: transform execution failed: %v", stage.DirName, execErr)
 			return result, fmt.Errorf("stage %s: transform execution failed: %w", stage.DirName, execErr)
 		}
-		result.Add(stageResult)
 
 		// Step 4: Apply transforms to get output resources
 		stageTransformDir := opts.GetStageTransformDir(stage.DirName)
@@ -259,15 +261,7 @@ func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.U
 		return TransformResult{}, err
 	}
 
-	// Count whiteouts and written files from artifacts
 	result := TransformResult{IgnoredPatches: ignoredPatches}
-	for _, a := range artifacts {
-		if a.HaveWhiteOut {
-			result.WhiteoutsCreated++
-		} else {
-			result.FilesWritten++
-		}
-	}
 
 	// Write stage output
 	opts := file.PathOpts{
@@ -294,9 +288,13 @@ func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.U
 	}
 
 	writer := NewKustomizeWriter(opts, stage.DirName, o.Log)
-	if err := writer.WriteStage(artifacts, forceWrite); err != nil {
+	writeResult, err := writer.WriteStageWithResult(artifacts, forceWrite)
+	result.ResourcesWritten += writeResult.ResourcesWritten
+	result.PatchFilesWritten += writeResult.PatchFilesWritten
+	result.WhiteoutsCreated += writeResult.WhiteoutsCreated
+	if err != nil {
 		o.Log.Errorf("Stage %s: failed to write stage: %v", stage.DirName, err)
-		return TransformResult{}, err
+		return result, err
 	}
 
 	return result, nil

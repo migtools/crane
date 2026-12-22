@@ -181,9 +181,10 @@ files:         10 YAML documents to process
 
 Summary
 -------
-transform files written: 4
-whiteouts created:       0
-duration:                1s
+resources written:   4
+patch files written: 0
+whiteouts created:     0
+duration:              1s
 Done.
 ```
 
@@ -191,7 +192,7 @@ What you can expect to see:
 
 - A banner showing export-dir, transform-dir, plugin count, and total YAML document count
 - An in-place progress line (`[n/N] pct%  filename`) that updates as resources are processed
-- A `Summary` section with files written, whiteouts created, and duration
+- A `Summary` section with resources written, patch files written, whiteouts created, and duration
 - Stage creation logs (e.g. `Creating default stage for plugin: KubernetesPlugin -> 10_KubernetesPlugin`) only on first run when no stages exist yet — these are Info level
 - Per-stage and per-resource details available with `--debug`
 - Stage artifacts in `transform/10_KubernetesPlugin/`: `input/`, `patches/`, `output/`, `kustomization.yaml`
