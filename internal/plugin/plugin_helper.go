@@ -5,6 +5,8 @@ import (
 	"io/ioutil"
 	"os"
 	"path/filepath"
+	"runtime"
+	"strings"
 
 	"github.com/konveyor/crane-lib/transform"
 	binary_plugin "github.com/konveyor/crane-lib/transform/binary-plugin"
@@ -75,7 +77,7 @@ func getBinaryPlugins(path string, files []os.FileInfo, logger *logrus.Logger) (
 				return nil, err
 			}
 			pluginList = append(pluginList, plugins...)
-		} else if file.Mode().IsRegular() && IsExecAny(file.Mode().Perm()) {
+		} else if file.Mode().IsRegular() && isExecutableFile(file) {
 			newPlugin, err := binary_plugin.NewBinaryPlugin(filePath, logger)
 			if err != nil {
 				return nil, err
@@ -88,6 +90,15 @@ func getBinaryPlugins(path string, files []os.FileInfo, logger *logrus.Logger) (
 
 func IsExecAny(mode os.FileMode) bool {
 	return mode&0111 != 0
+}
+
+// isExecutableFile reports whether a file should be treated as an executable plugin.
+// On Windows, Go reports no execute bits for any file, so .exe extension is used instead.
+func isExecutableFile(file os.FileInfo) bool {
+	if runtime.GOOS == "windows" {
+		return strings.EqualFold(filepath.Ext(file.Name()), ".exe")
+	}
+	return IsExecAny(file.Mode().Perm())
 }
 
 func GetFilteredPlugins(pluginDir string, skipPlugins []string, logger *logrus.Logger) ([]transform.Plugin, error) {
