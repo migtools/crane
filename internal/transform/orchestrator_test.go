@@ -82,6 +82,125 @@ func TestFilterPluginsByStage(t *testing.T) {
 	}
 }
 
+func TestDecodeIgnoredPatches(t *testing.T) {
+	ignored, err := decodeIgnoredPatches(
+		"10_TestPlugin",
+		"ConfigMap__v1_default_settings.yaml",
+		[]byte(`[{"PluginName":"LowerPriorityPlugin","Operation":{"op":"replace","path":"/data/setting","value":"old"}}]`),
+	)
+	if err != nil {
+		t.Fatalf("decodeIgnoredPatches() returned error: %v", err)
+	}
+	if len(ignored) != 1 {
+		t.Fatalf("expected one ignored patch, got %d", len(ignored))
+	}
+	if ignored[0].Stage != "10_TestPlugin" || ignored[0].Resource != "ConfigMap__v1_default_settings.yaml" || ignored[0].Plugin != "LowerPriorityPlugin" {
+		t.Errorf("unexpected ignored patch metadata: %#v", ignored[0])
+	}
+	path, err := ignored[0].Operation.Path()
+	if err != nil {
+		t.Fatalf("ignored operation has invalid path: %v", err)
+	}
+	if path != "/data/setting" {
+		t.Errorf("ignored operation path = %q, want %q", path, "/data/setting")
+	}
+}
+
+func TestDecodeIgnoredPatches_EmptyInput(t *testing.T) {
+	for _, raw := range [][]byte{nil, []byte(""), []byte(" \n\t ")} {
+		ignored, err := decodeIgnoredPatches("10_TestPlugin", "ConfigMap__v1_default_settings.yaml", raw)
+		if err != nil {
+			t.Fatalf("decodeIgnoredPatches(%q) returned error: %v", raw, err)
+		}
+		if len(ignored) != 0 {
+			t.Errorf("decodeIgnoredPatches(%q) returned %d patches, want 0", raw, len(ignored))
+		}
+	}
+}
+
+func TestDecodeIgnoredPatches_RealRunnerResponse(t *testing.T) {
+	lowPriorityPatches, err := jsonpatch.DecodePatch([]byte(`[{"op":"replace","path":"/data/setting","value":"low"}]`))
+	if err != nil {
+		t.Fatalf("failed to decode low-priority patch: %v", err)
+	}
+	highPriorityPatches, err := jsonpatch.DecodePatch([]byte(`[{"op":"replace","path":"/data/setting","value":"high"}]`))
+	if err != nil {
+		t.Fatalf("failed to decode high-priority patch: %v", err)
+	}
+
+	runner := cranelib.Runner{
+		Log: logrus.New(),
+		PluginPriorities: map[string]int{
+			"LowPriorityPlugin":  10,
+			"HighPriorityPlugin": 1,
+		},
+	}
+	resource := unstructured.Unstructured{Object: map[string]interface{}{
+		"apiVersion": "v1",
+		"kind":       "ConfigMap",
+		"metadata": map[string]interface{}{
+			"name":      "settings",
+			"namespace": "default",
+		},
+		"data": map[string]interface{}{"setting": "original"},
+	}}
+	response, err := runner.Run(resource, []cranelib.Plugin{
+		runnerContractPlugin{name: "LowPriorityPlugin", patches: lowPriorityPatches},
+		runnerContractPlugin{name: "HighPriorityPlugin", patches: highPriorityPatches},
+	})
+	if err != nil {
+		t.Fatalf("Runner.Run() returned error: %v", err)
+	}
+
+	ignored, err := decodeIgnoredPatches("10_TestPlugin", "ConfigMap__v1_default_settings.yaml", response.IgnoredPatches)
+	if err != nil {
+		t.Fatalf("decodeIgnoredPatches() returned error for a real Runner response: %v", err)
+	}
+	if len(ignored) != 1 {
+		t.Fatalf("expected one ignored patch, got %d", len(ignored))
+	}
+	if ignored[0].Plugin != "LowPriorityPlugin" {
+		t.Errorf("ignored patch plugin = %q, want %q", ignored[0].Plugin, "LowPriorityPlugin")
+	}
+	path, err := ignored[0].Operation.Path()
+	if err != nil {
+		t.Fatalf("ignored operation has invalid path: %v", err)
+	}
+	if path != "/data/setting" {
+		t.Errorf("ignored operation path = %q, want %q", path, "/data/setting")
+	}
+}
+
+type runnerContractPlugin struct {
+	name    string
+	patches jsonpatch.Patch
+}
+
+func (p runnerContractPlugin) Metadata() cranelib.PluginMetadata {
+	return cranelib.PluginMetadata{Name: p.name}
+}
+
+func (p runnerContractPlugin) Run(cranelib.PluginRequest) (cranelib.PluginResponse, error) {
+	return cranelib.PluginResponse{Patches: p.patches}, nil
+}
+
+func TestRunMultiStage_FlushesProgressOnError(t *testing.T) {
+	var flushCalls int
+	orchestrator := &Orchestrator{
+		Log:               logrus.New(),
+		PluginDir:         t.TempDir(),
+		TransformDir:      filepath.Join(t.TempDir(), "missing-transform-dir"),
+		FlushProgressFunc: func() { flushCalls++ },
+	}
+
+	if _, err := orchestrator.RunMultiStage(StageSelector{}); err == nil {
+		t.Fatal("RunMultiStage() succeeded, want an error for a missing transform directory")
+	}
+	if flushCalls != 1 {
+		t.Errorf("FlushProgressFunc called %d times, want 1", flushCalls)
+	}
+}
+
 func TestRunMultiStage_StageOrdering(t *testing.T) {
 	// Create temp directory structure
 	tmpDir, err := os.MkdirTemp("", "orchestrator-test-*")
@@ -198,7 +317,7 @@ resources: []
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := o.RunMultiStage(tt.selector)
+			_, err := o.RunMultiStage(tt.selector)
 
 			if tt.expectError {
 				if err == nil {
@@ -293,7 +412,7 @@ resources:
 		Stages: []string{"20_OpenshiftPlugin"},
 	}
 
-	err = o.RunMultiStage(selector)
+	_, err = o.RunMultiStage(selector)
 
 	// Should error because stage 20 doesn't exist in transform dir
 	if err == nil {
@@ -711,7 +830,7 @@ resources: []
 
 	// Execute multi-stage pipeline
 	selector := StageSelector{} // Select all stages
-	if err := o.RunMultiStage(selector); err != nil {
+	if _, err := o.RunMultiStage(selector); err != nil {
 		t.Fatalf("RunMultiStage failed: %v", err)
 	}
 
@@ -1543,7 +1662,7 @@ data:
 	// Test 1: No stages found
 	t.Run("no stages found", func(t *testing.T) {
 		selector := StageSelector{} // Select all stages
-		err := o.RunMultiStage(selector)
+		_, err := o.RunMultiStage(selector)
 
 		if err == nil {
 			t.Fatal("Expected error when no stages exist, but RunMultiStage succeeded")
@@ -1577,7 +1696,7 @@ resources:
 		}
 
 		selector := StageSelector{}
-		if err := o.RunMultiStage(selector); err != nil {
+		if _, err := o.RunMultiStage(selector); err != nil {
 			t.Fatalf("RunMultiStage failed unexpectedly: %v", err)
 		}
 
@@ -1734,7 +1853,7 @@ resources:
 	}
 
 	selector := StageSelector{} // Run all stages
-	if err := o.RunMultiStage(selector); err != nil {
+	if _, err := o.RunMultiStage(selector); err != nil {
 		t.Fatalf("RunMultiStage failed: %v", err)
 	}
 
@@ -2121,7 +2240,7 @@ func TestExecuteStage_FailsEarlyForPVCRenameConflict(t *testing.T) {
 				OptionalFlags: map[string]string{"pvc-rename-map": tt.pvcRenameMap},
 			}
 
-			err := orchestrator.executeStage(
+			_, err := orchestrator.executeStage(
 				Stage{PluginName: "KubernetesPlugin", DirName: "10_KubernetesPlugin"},
 				tt.resources,
 				[]cranelib.Plugin{&kubernetesplugin.KubernetesTransformPlugin{}},
@@ -2163,7 +2282,7 @@ func TestExecuteStage_PVCRenameIgnoresOwnedPVCWithIncludeOnly(t *testing.T) {
 	}
 	stage := Stage{PluginName: "KubernetesPlugin", DirName: "10_KubernetesPlugin"}
 
-	if err := orchestrator.executeStage(stage, resources, []cranelib.Plugin{plugin}); err != nil {
+	if _, err := orchestrator.executeStage(stage, resources, []cranelib.Plugin{plugin}); err != nil {
 		t.Fatalf("executeStage() returned error: %v", err)
 	}
 

@@ -1,7 +1,9 @@
 package transform
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -31,6 +33,31 @@ type StageArtifact struct {
 	IsNewResource bool
 }
 
+// TransformResult holds counts returned from RunMultiStage.
+type TransformResult struct {
+	ResourcesWritten  int
+	PatchFilesWritten int
+	WhiteoutsCreated  int
+	IgnoredPatches    []IgnoredPatch
+}
+
+// IgnoredPatch identifies an operation discarded while resolving conflicting
+// plugin patches.
+type IgnoredPatch struct {
+	Stage     string              `json:"stage" yaml:"stage"`
+	Resource  string              `json:"resource" yaml:"resource"`
+	Plugin    string              `json:"plugin" yaml:"plugin"`
+	Operation jsonpatch.Operation `json:"operation" yaml:"operation"`
+}
+
+// Add accumulates counts and ignored-patch details from another transform run.
+func (r *TransformResult) Add(other TransformResult) {
+	r.ResourcesWritten += other.ResourcesWritten
+	r.PatchFilesWritten += other.PatchFilesWritten
+	r.WhiteoutsCreated += other.WhiteoutsCreated
+	r.IgnoredPatches = append(r.IgnoredPatches, other.IgnoredPatches...)
+}
+
 // Orchestrator coordinates multi-stage transform execution
 type Orchestrator struct {
 	Log                *logrus.Logger
@@ -47,6 +74,12 @@ type Orchestrator struct {
 	NewlyCreatedStages map[string]bool
 	// KustomizeArgs holds additional arguments for embedded kustomize (e.g. helm options)
 	KustomizeArgs []string
+	// ProgressFunc, when non-nil, is called per resource during transform.
+	// processed is 1-based, total is the stage's input count, and filename is the resource filename.
+	ProgressFunc func(stageName string, processed, total int, filename string)
+	// FlushProgressFunc, when non-nil, ends an in-progress progress line before
+	// diagnostic output is written.
+	FlushProgressFunc func()
 }
 
 func (o *Orchestrator) validateStageOptionalFlags(stages []Stage) error {
@@ -93,12 +126,15 @@ func (o *Orchestrator) resolveOptionalFlags(stage Stage) map[string]string {
 
 // RunMultiStage executes transform with multi-stage pipeline
 // Each stage runs on the fully applied output of the previous stage
-func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
+func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) (TransformResult, error) {
+	var result TransformResult
+	defer o.flushProgress()
+
 	// Load all plugins once at the start
 	allPlugins, err := plugin.GetFilteredPlugins(o.PluginDir, o.SkipPlugins, o.Log)
 	if err != nil {
 		o.Log.Debugf("Failed to load plugins: %v", err)
-		return fmt.Errorf("failed to load plugins: %w", err)
+		return result, fmt.Errorf("failed to load plugins: %w", err)
 	}
 	o.Log.Debugf("Loaded %d plugin(s)", len(allPlugins))
 
@@ -106,7 +142,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 	stages, err := DiscoverStages(o.TransformDir)
 	if err != nil {
 		o.Log.Debugf("Failed to discover stages in %s: %v", o.TransformDir, err)
-		return fmt.Errorf("failed to discover stages: %w", err)
+		return result, fmt.Errorf("failed to discover stages: %w", err)
 	}
 
 	// Filter stages based on selector
@@ -114,12 +150,13 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 
 	if len(selectedStages) == 0 {
 		o.Log.Debugf("No stages found matching selector in %s", o.TransformDir)
-		return fmt.Errorf("no stages found matching selector")
+		return result, fmt.Errorf("no stages found matching selector")
 	}
 
 	if err := o.validateStageOptionalFlags(selectedStages); err != nil {
+		o.flushProgress()
 		o.Log.Errorf("Invalid stage optional flags: %v", err)
-		return err
+		return result, err
 	}
 
 	opts := file.PathOpts{
@@ -129,7 +166,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 
 	// Execute each stage in order with sequential consistency
 	for i, stage := range selectedStages {
-		o.Log.Infof("Executing stage %d/%d: %s", i+1, len(selectedStages), stage.DirName)
+		o.Log.Debugf("Executing stage %d/%d: %s", i+1, len(selectedStages), stage.DirName)
 
 		// Step 1: Determine input for this stage
 		var inputDir string
@@ -145,7 +182,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 				// Verify previous stage output exists
 				if _, err := os.Stat(inputDir); os.IsNotExist(err) {
 					o.Log.Debugf("Stage %s: output directory from stage %s does not exist: %s", stage.DirName, prevStage.DirName, inputDir)
-					return fmt.Errorf("stage %s requires output from stage %s, but output directory does not exist: %s",
+					return result, fmt.Errorf("stage %s requires output from stage %s, but output directory does not exist: %s",
 						stage.DirName, prevStage.DirName, inputDir)
 				}
 			} else {
@@ -162,7 +199,7 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 			// Verify previous stage output exists
 			if _, err := os.Stat(inputDir); os.IsNotExist(err) {
 				o.Log.Debugf("Stage %s: output directory from stage %s does not exist: %s", stage.DirName, prevStage.DirName, inputDir)
-				return fmt.Errorf("stage %s requires output from stage %s, but output directory does not exist: %s",
+				return result, fmt.Errorf("stage %s requires output from stage %s, but output directory does not exist: %s",
 					stage.DirName, prevStage.DirName, inputDir)
 			}
 		}
@@ -171,16 +208,18 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 		inputResources, err := o.loadResourcesFromDirectory(inputDir)
 		if err != nil {
 			o.Log.Debugf("Stage %s: failed to load input resources from %s: %v", stage.DirName, inputDir, err)
-			return fmt.Errorf("stage %s: failed to load input resources from %s: %w", stage.DirName, inputDir, err)
+			return result, fmt.Errorf("stage %s: failed to load input resources from %s: %w", stage.DirName, inputDir, err)
 		}
 
-		o.Log.Infof("Stage %s: loaded %d input resource(s)", stage.DirName, len(inputResources))
+		o.Log.Debugf("Stage %s: loaded %d input resource(s)", stage.DirName, len(inputResources))
 
 		// Step 3: Execute transform for this stage (generates transform artifacts)
 		// Note: Input resources will be written to input/ directory by executeStage via writer
-		if err := o.executeStage(stage, inputResources, allPlugins); err != nil {
-			o.Log.Debugf("Stage %s: transform execution failed: %v", stage.DirName, err)
-			return fmt.Errorf("stage %s: transform execution failed: %w", stage.DirName, err)
+		stageResult, execErr := o.executeStage(stage, inputResources, allPlugins)
+		result.Add(stageResult)
+		if execErr != nil {
+			o.Log.Debugf("Stage %s: transform execution failed: %v", stage.DirName, execErr)
+			return result, fmt.Errorf("stage %s: transform execution failed: %w", stage.DirName, execErr)
 		}
 
 		// Step 4: Apply transforms to get output resources
@@ -188,45 +227,50 @@ func (o *Orchestrator) RunMultiStage(stageSelector StageSelector) error {
 		outputResources, err := o.applyStageTransforms(stageTransformDir)
 		if err != nil {
 			o.Log.Debugf("Stage %s: failed to apply transforms: %v", stage.DirName, err)
-			return fmt.Errorf("stage %s: failed to apply transforms: %w", stage.DirName, err)
+			return result, fmt.Errorf("stage %s: failed to apply transforms: %w", stage.DirName, err)
 		}
 
-		o.Log.Infof("Stage %s: produced %d output resource(s)", stage.DirName, len(outputResources))
+		o.Log.Debugf("Stage %s: produced %d output resource(s)", stage.DirName, len(outputResources))
 
 		// Step 5: Write output (becomes input for next stage)
 		stageOutputDir := opts.GetStageOutputDir(stage.DirName)
 		if err := o.writeResourcesToDirectory(outputResources, stageOutputDir); err != nil {
 			o.Log.Debugf("Stage %s: failed to write output: %v", stage.DirName, err)
-			return fmt.Errorf("stage %s: failed to write output: %w", stage.DirName, err)
+			return result, fmt.Errorf("stage %s: failed to write output: %w", stage.DirName, err)
 		}
 
 		o.Log.Debugf("Stage %s: wrote output to %s", stage.DirName, stageOutputDir)
 	}
 
-	o.Log.Infof("Successfully completed %d stage(s)", len(selectedStages))
-	return nil
+	o.Log.Debugf("Successfully completed %d stage(s)", len(selectedStages))
+	return result, nil
 }
 
-// executeStage runs transform for a single stage
-func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.Unstructured, allPlugins []cranelib.Plugin) error {
+// executeStage runs transform for a single stage.
+func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.Unstructured, allPlugins []cranelib.Plugin) (TransformResult, error) {
 	// Get the plugin for this stage (if any)
 	stagePlugin, err := o.getPluginForStage(stage, allPlugins)
 	if err != nil {
+		o.flushProgress()
 		o.Log.Errorf("Stage %s: failed to get plugin: %v", stage.DirName, err)
-		return err
+		return TransformResult{}, err
 	}
 
 	if err := o.validatePVCRenameConflicts(stage, stagePlugin, inputResources); err != nil {
+		o.flushProgress()
 		o.Log.Errorf("Stage %s: PVC rename validation failed: %v", stage.DirName, err)
-		return fmt.Errorf("stage %s: %w", stage.DirName, err)
+		return TransformResult{}, fmt.Errorf("stage %s: %w", stage.DirName, err)
 	}
 
 	// Transform all resources through the plugin (or pass-through if no plugin)
-	artifacts, err := o.transformResources(stage, stagePlugin, inputResources)
+	artifacts, ignoredPatches, err := o.transformResources(stage, stagePlugin, inputResources)
 	if err != nil {
+		o.flushProgress()
 		o.Log.Errorf("Stage %s: failed to transform resources: %v", stage.DirName, err)
-		return err
+		return TransformResult{}, err
 	}
+
+	result := TransformResult{IgnoredPatches: ignoredPatches}
 
 	// Write stage output
 	opts := file.PathOpts{
@@ -253,17 +297,22 @@ func (o *Orchestrator) executeStage(stage Stage, inputResources []unstructured.U
 	}
 
 	writer := NewKustomizeWriter(opts, stage.DirName, o.Log)
-	if err := writer.WriteStage(artifacts, forceWrite); err != nil {
+	writeResult, err := writer.WriteStageWithResult(artifacts, forceWrite)
+	result.ResourcesWritten += writeResult.ResourcesWritten
+	result.PatchFilesWritten += writeResult.PatchFilesWritten
+	result.WhiteoutsCreated += writeResult.WhiteoutsCreated
+	if err != nil {
+		o.flushProgress()
 		o.Log.Errorf("Stage %s: failed to write stage: %v", stage.DirName, err)
-		return err
+		return result, err
 	}
 
-	return nil
+	return result, nil
 }
 
 // transformResources runs the plugin (if any) on all input resources
 // Returns stage artifacts ready to be written to the stage directory
-func (o *Orchestrator) transformResources(stage Stage, stagePlugin cranelib.Plugin, inputResources []unstructured.Unstructured) ([]StageArtifact, error) {
+func (o *Orchestrator) transformResources(stage Stage, stagePlugin cranelib.Plugin, inputResources []unstructured.Unstructured) ([]StageArtifact, []IgnoredPatch, error) {
 	// Build plugins list for runner (0 or 1 plugin)
 	// Note: Runner.Run expects a slice, even though we only pass 0 or 1 plugin
 	var plugins []cranelib.Plugin
@@ -280,13 +329,17 @@ func (o *Orchestrator) transformResources(stage Stage, stagePlugin cranelib.Plug
 	}
 
 	var artifacts []StageArtifact
+	var ignoredPatches []IgnoredPatch
 
-	for _, resource := range inputResources {
+	for i, resource := range inputResources {
 		response, err := runner.Run(resource, plugins)
 		if err != nil {
 			resourceID := o.formatResourceID(resource)
 			o.Log.Debugf("Stage %s: failed to run transform for %s: %v", stage.DirName, resourceID, err)
-			return nil, fmt.Errorf("stage %s: failed to run transform for %s: %w", stage.DirName, resourceID, err)
+			return nil, nil, fmt.Errorf("stage %s: failed to run transform for %s: %w", stage.DirName, resourceID, err)
+		}
+		if o.ProgressFunc != nil {
+			o.ProgressFunc(stage.DirName, i+1, len(inputResources), file.GetResourceFilename(resource))
 		}
 
 		// Parse TransformFile (JSONPatch) to get patches
@@ -296,9 +349,16 @@ func (o *Orchestrator) transformResources(stage Stage, stagePlugin cranelib.Plug
 			if err != nil {
 				resourceID := o.formatResourceID(resource)
 				o.Log.Debugf("Stage %s: failed to decode patches for %s: %v", stage.DirName, resourceID, err)
-				return nil, fmt.Errorf("stage %s: failed to decode patches for %s: %w", stage.DirName, resourceID, err)
+				return nil, nil, fmt.Errorf("stage %s: failed to decode patches for %s: %w", stage.DirName, resourceID, err)
 			}
 		}
+
+		ignored, err := decodeIgnoredPatches(stage.DirName, file.GetResourceFilename(resource), response.IgnoredPatches)
+		if err != nil {
+			resourceID := o.formatResourceID(resource)
+			return nil, nil, fmt.Errorf("stage %s: failed to decode ignored patches for %s: %w", stage.DirName, resourceID, err)
+		}
+		ignoredPatches = append(ignoredPatches, ignored...)
 
 		artifact := StageArtifact{
 			TransformArtifact: cranelib.TransformArtifact{
@@ -317,21 +377,21 @@ func (o *Orchestrator) transformResources(stage Stage, stagePlugin cranelib.Plug
 		for i, newResource := range response.NewResources {
 			if newResource.GetKind() == "" {
 				o.Log.Debugf("Stage %s: new resource #%d missing kind", stage.DirName, i)
-				return nil, fmt.Errorf("stage %s: new resource #%d missing kind", stage.DirName, i)
+				return nil, nil, fmt.Errorf("stage %s: new resource #%d missing kind", stage.DirName, i)
 			}
 			if newResource.GetName() == "" {
 				o.Log.Debugf("Stage %s: new resource #%d (%s) missing name", stage.DirName, i, newResource.GetKind())
-				return nil, fmt.Errorf("stage %s: new resource #%d (%s) missing name", stage.DirName, i, newResource.GetKind())
+				return nil, nil, fmt.Errorf("stage %s: new resource #%d (%s) missing name", stage.DirName, i, newResource.GetKind())
 			}
 			if newResource.GetAPIVersion() == "" {
 				o.Log.Debugf("Stage %s: new resource #%d (%s/%s) missing apiVersion", stage.DirName, i, newResource.GetKind(), newResource.GetName())
-				return nil, fmt.Errorf("stage %s: new resource #%d (%s/%s) missing apiVersion", stage.DirName, i, newResource.GetKind(), newResource.GetName())
+				return nil, nil, fmt.Errorf("stage %s: new resource #%d (%s/%s) missing apiVersion", stage.DirName, i, newResource.GetKind(), newResource.GetName())
 			}
 
 			skeleton, newPatch, err := cranelib.SplitNewResourceToSkeletonAndPatch(newResource)
 			if err != nil {
 				o.Log.Debugf("Stage %s: failed to split new resource %s/%s: %v", stage.DirName, newResource.GetKind(), newResource.GetName(), err)
-				return nil, fmt.Errorf("stage %s: failed to split new resource %s/%s: %w",
+				return nil, nil, fmt.Errorf("stage %s: failed to split new resource %s/%s: %w",
 					stage.DirName, newResource.GetKind(), newResource.GetName(), err)
 			}
 
@@ -353,7 +413,34 @@ func (o *Orchestrator) transformResources(stage Stage, stagePlugin cranelib.Plug
 		}
 	}
 
-	return artifacts, nil
+	return artifacts, ignoredPatches, nil
+}
+
+func decodeIgnoredPatches(stage, resource string, raw []byte) ([]IgnoredPatch, error) {
+	if len(bytes.TrimSpace(raw)) == 0 {
+		return nil, nil
+	}
+	var ignoredOperations []cranelib.PluginOperation
+	if err := json.Unmarshal(raw, &ignoredOperations); err != nil {
+		return nil, err
+	}
+
+	ignoredPatches := make([]IgnoredPatch, 0, len(ignoredOperations))
+	for _, ignored := range ignoredOperations {
+		ignoredPatches = append(ignoredPatches, IgnoredPatch{
+			Stage:     stage,
+			Resource:  resource,
+			Plugin:    ignored.PluginName,
+			Operation: ignored.Operation,
+		})
+	}
+	return ignoredPatches, nil
+}
+
+func (o *Orchestrator) flushProgress() {
+	if o.FlushProgressFunc != nil {
+		o.FlushProgressFunc()
+	}
 }
 
 func (o *Orchestrator) validatePVCRenameConflicts(stage Stage, stagePlugin cranelib.Plugin, inputResources []unstructured.Unstructured) error {
