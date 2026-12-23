@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -23,11 +24,14 @@ import (
 	"github.com/sirupsen/logrus"
 	"github.com/spf13/cobra"
 	"github.com/spf13/viper"
+	"golang.org/x/term"
 	genericclioptions "k8s.io/cli-runtime/pkg/genericclioptions"
 	"sigs.k8s.io/yaml"
 )
 
 var safePluginNameRE = regexp.MustCompile(`^[A-Za-z0-9_-]+$`)
+
+const defaultProgressLineWidth = 80
 
 type Options struct {
 	// Two GlobalFlags struct fields are needed
@@ -58,6 +62,56 @@ type Flags struct {
 	KustomizeArgs string `mapstructure:"kustomize-args"`
 	// Instructions file
 	InstructionsFile string `mapstructure:"instructions-file"`
+}
+
+// progressLineWidth returns the current terminal width when progress is being
+// rendered to a terminal. Tests and redirected output use a conservative
+// fallback width so that progress lines remain readable and bounded.
+func progressLineWidth(w io.Writer) int {
+	file, ok := w.(*os.File)
+	if !ok {
+		return defaultProgressLineWidth
+	}
+
+	width, _, err := term.GetSize(int(file.Fd()))
+	if err != nil || width <= 0 {
+		return defaultProgressLineWidth
+	}
+	return width
+}
+
+// formatProgressLine keeps an in-place progress update within width columns.
+// The stage and filename are the only variable-width parts, so both are
+// shortened as needed while preserving the progress counters.
+func formatProgressLine(stageName string, processed, total int, filename string, width int) string {
+	if width <= 0 {
+		width = defaultProgressLineWidth
+	}
+
+	pct := 0
+	if total > 0 {
+		pct = processed * 100 / total
+	}
+	metadata := fmt.Sprintf("[%%s %d/%d] %d%%%%  ", processed, total, pct)
+	maxStageLen := width - len(fmt.Sprintf(metadata, "")) - 1
+	stageName = truncateProgressText(stageName, maxStageLen)
+	prefix := fmt.Sprintf(metadata, stageName)
+	return truncateProgressText(prefix+truncateProgressText(filename, width-len(prefix)), width)
+}
+
+func truncateProgressText(text string, maxLen int) string {
+	if maxLen <= 0 {
+		return ""
+	}
+
+	runes := []rune(text)
+	if len(runes) <= maxLen {
+		return text
+	}
+	if maxLen == 1 {
+		return string(runes[:1])
+	}
+	return string(runes[:maxLen-1]) + "…"
 }
 
 func (o *Options) Complete(c *cobra.Command, args []string) error {
@@ -338,6 +392,8 @@ func (o *Options) run() error {
 
 	// In-place progress: \r + ANSI erase-line so long filenames don't leave a tail.
 	// Throttled to at most one render per 100ms; first and last resource always render.
+	// The displayed stage and filename are truncated to the terminal width, preventing
+	// an intermediate update from wrapping and becoming a permanent extra line.
 	// lineOpen tracks whether a \r line without a trailing \n is pending, so that
 	// any early-exit error path can flush it before writing diagnostics.
 	var (
@@ -362,12 +418,12 @@ func (o *Options) run() error {
 			return
 		}
 		lastRender = time.Now()
-		pct := processed * 100 / total
+		progress := formatProgressLine(stageName, processed, total, filename, progressLineWidth(o.ErrOut))
 		if isLast {
-			fmt.Fprintf(o.ErrOut, "\r\033[2K[%s %4d/%d] %3d%%  %s\n", stageName, processed, total, pct, filename)
+			fmt.Fprintf(o.ErrOut, "\r\033[2K%s\n", progress)
 			lineOpen = false
 		} else {
-			fmt.Fprintf(o.ErrOut, "\r\033[2K[%s %4d/%d] %3d%%  %s", stageName, processed, total, pct, filename)
+			fmt.Fprintf(o.ErrOut, "\r\033[2K%s", progress)
 			lineOpen = true
 		}
 	}

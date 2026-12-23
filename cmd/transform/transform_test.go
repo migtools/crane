@@ -1636,3 +1636,29 @@ spec:
 		}
 	}
 }
+
+func TestFormatProgressLineFitsAvailableWidth(t *testing.T) {
+	filename := "Deployment_apps_v1_mta-817-nginx_simple-nginx-nopv-deployment.yaml"
+	line := formatProgressLine("20_Custom", 1, 2, filename, 80)
+
+	if got := len([]rune(line)); got > 80 {
+		t.Errorf("progress line length = %d, want at most 80: %q", got, line)
+	}
+	if !strings.Contains(line, "[20_Custom 1/2] 50%") {
+		t.Errorf("progress line lost its counters: %q", line)
+	}
+	if !strings.HasSuffix(line, "…") {
+		t.Errorf("long filename was not truncated: %q", line)
+	}
+}
+
+func TestFormatProgressLineTruncatesLongStageBeforeFilename(t *testing.T) {
+	line := formatProgressLine(strings.Repeat("a", 100), 7, 7, "service.yaml", 40)
+
+	if got := len([]rune(line)); got > 40 {
+		t.Errorf("progress line length = %d, want at most 40: %q", got, line)
+	}
+	if !strings.Contains(line, "… 7/7] 100%") {
+		t.Errorf("long stage was not truncated while preserving counters: %q", line)
+	}
+}
