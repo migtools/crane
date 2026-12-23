@@ -300,26 +300,34 @@ func downloadBinary(pluginDir string, filename string, url string, log *logrus.L
 		return err
 	}
 
+	// removePartial closes and deletes a partially written plugin file.
+	// Close must precede Remove because Windows cannot delete an open file.
+	// O_EXCL guarantees we created this file, so Remove cannot delete an existing plugin.
+	removePartial := func() {
+		pluginBinary.Close()
+		if removeErr := os.Remove(pluginPath); removeErr != nil {
+			log.Warnf("Failed to remove partial plugin binary %s: %v", pluginPath, removeErr)
+		}
+	}
+
 	// Write the body to filePluginDir
 	_, err = io.Copy(pluginBinary, binaryContents)
 	if err != nil {
 		log.Errorf("Failed to write plugin binary %s: %v", filename, err)
-		// Close before remove — Windows cannot delete an open file.
-		// O_EXCL guarantees we created this file, so removal cannot delete an existing plugin.
-		pluginBinary.Close()
-		os.Remove(pluginPath)
+		removePartial()
 		return err
 	}
-	err = pluginBinary.Sync()
-	if err != nil {
+	if err = pluginBinary.Sync(); err != nil {
 		log.Errorf("Failed to sync plugin binary %s: %v", filename, err)
-		pluginBinary.Close()
-		os.Remove(pluginPath)
+		removePartial()
 		return err
 	}
-	pluginBinary.Close()
+	if err = pluginBinary.Close(); err != nil {
+		log.Errorf("Failed to close plugin binary %s: %v", filename, err)
+		return err
+	}
 	log.Infof("pluginBinary %s added to the path - %s", filename, pluginDir)
-	return err
+	return nil
 }
 
 // binaryURIForPlatform returns the download URI for the current OS/arch.

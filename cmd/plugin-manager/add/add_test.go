@@ -15,7 +15,7 @@ import (
 
 // savedPluginName returns the filename as saved by downloadBinary on the current platform.
 func savedPluginName(name string) string {
-	if runtime.GOOS == "windows" {
+	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(name), ".exe") {
 		return name + ".exe"
 	}
 	return name
