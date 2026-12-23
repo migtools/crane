@@ -237,6 +237,9 @@ func validateFileInput(dir, filename string) error {
 }
 
 func downloadBinary(pluginDir string, filename string, url string, log *logrus.Logger) error {
+	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(filename), ".exe") {
+		filename = filename + ".exe"
+	}
 	if err := validateFileInput(pluginDir, filename); err != nil {
 		return err
 	}
