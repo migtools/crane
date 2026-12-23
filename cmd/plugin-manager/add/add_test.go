@@ -5,12 +5,21 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/sirupsen/logrus"
 )
+
+// savedPluginName returns the filename as saved by downloadBinary on the current platform.
+func savedPluginName(name string) string {
+	if runtime.GOOS == "windows" {
+		return name + ".exe"
+	}
+	return name
+}
 
 func TestValidateFileInput(t *testing.T) {
 	dir := t.TempDir()
@@ -99,7 +108,7 @@ func TestDownloadBinaryHTTPResponse(t *testing.T) {
 
 			pluginDir := filepath.Join(t.TempDir(), "plugins")
 			err := downloadBinary(pluginDir, "plugin", server.URL, logrus.New())
-			pluginPath := filepath.Join(pluginDir, "plugin")
+			pluginPath := filepath.Join(pluginDir, savedPluginName("plugin"))
 
 			if tt.wantErr != "" {
 				if err == nil {
@@ -154,7 +163,7 @@ func TestDownloadBinaryUsesSafePermissions(t *testing.T) {
 		t.Errorf("plugin directory mode = %04o, want %04o", got, want)
 	}
 
-	fileInfo, err := os.Stat(filepath.Join(pluginDir, "example"))
+	fileInfo, err := os.Stat(filepath.Join(pluginDir, savedPluginName("example")))
 	if err != nil {
 		t.Fatalf("failed to stat plugin binary: %v", err)
 	}

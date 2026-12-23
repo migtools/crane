@@ -180,6 +180,20 @@ func TestPluginNameMatches(t *testing.T) {
 			wantNonWindows: false,
 			wantWindows:    true,
 		},
+		{
+			name:           "case-insensitive base name with .exe on Windows",
+			fileName:       "openShiftPlugin.exe",
+			pluginName:     "OpenShiftPlugin",
+			wantNonWindows: false,
+			wantWindows:    true,
+		},
+		{
+			name:           "plugin name already has .exe — no double suffix",
+			fileName:       "OpenShiftPlugin.exe.exe",
+			pluginName:     "OpenShiftPlugin.exe",
+			wantNonWindows: false,
+			wantWindows:    false,
+		},
 	}
 
 	for _, tt := range tests {
