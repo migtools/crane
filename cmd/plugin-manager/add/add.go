@@ -293,24 +293,31 @@ func downloadBinary(pluginDir string, filename string, url string, log *logrus.L
 	}
 
 	// Create the file
-	pluginBinary, err := os.OpenFile(filepath.Join(pluginDir, filename), syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL, 0755)
+	pluginPath := filepath.Join(pluginDir, filename)
+	pluginBinary, err := os.OpenFile(pluginPath, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL, 0755)
 	if err != nil {
 		log.Errorf("Failed to create plugin file %s/%s: %v", pluginDir, filename, err)
 		return err
 	}
-	defer pluginBinary.Close()
 
 	// Write the body to filePluginDir
 	_, err = io.Copy(pluginBinary, binaryContents)
 	if err != nil {
 		log.Errorf("Failed to write plugin binary %s: %v", filename, err)
+		// Close before remove — Windows cannot delete an open file.
+		// O_EXCL guarantees we created this file, so removal cannot delete an existing plugin.
+		pluginBinary.Close()
+		os.Remove(pluginPath)
 		return err
 	}
 	err = pluginBinary.Sync()
 	if err != nil {
 		log.Errorf("Failed to sync plugin binary %s: %v", filename, err)
+		pluginBinary.Close()
+		os.Remove(pluginPath)
 		return err
 	}
+	pluginBinary.Close()
 	log.Infof("pluginBinary %s added to the path - %s", filename, pluginDir)
 	return err
 }
