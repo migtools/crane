@@ -144,6 +144,71 @@ func TestFilterPluginForOsArch_PersistsFilter(t *testing.T) {
 	}
 }
 
+func TestPluginNameMatches(t *testing.T) {
+	tests := []struct {
+		name           string
+		fileName       string
+		pluginName     string
+		wantNonWindows bool
+		wantWindows    bool
+	}{
+		{
+			name:           "exact match",
+			fileName:       "OpenShiftPlugin",
+			pluginName:     "OpenShiftPlugin",
+			wantNonWindows: true,
+			wantWindows:    true,
+		},
+		{
+			name:           "no match",
+			fileName:       "KubernetesPlugin",
+			pluginName:     "OpenShiftPlugin",
+			wantNonWindows: false,
+			wantWindows:    false,
+		},
+		{
+			name:           ".exe suffix matches on Windows",
+			fileName:       "OpenShiftPlugin.exe",
+			pluginName:     "OpenShiftPlugin",
+			wantNonWindows: false,
+			wantWindows:    true,
+		},
+		{
+			name:           ".EXE uppercase matches on Windows",
+			fileName:       "OpenShiftPlugin.EXE",
+			pluginName:     "OpenShiftPlugin",
+			wantNonWindows: false,
+			wantWindows:    true,
+		},
+		{
+			name:           "case-insensitive base name with .exe on Windows",
+			fileName:       "openShiftPlugin.exe",
+			pluginName:     "OpenShiftPlugin",
+			wantNonWindows: false,
+			wantWindows:    true,
+		},
+		{
+			name:           "plugin name already has .exe — no double suffix",
+			fileName:       "OpenShiftPlugin.exe.exe",
+			pluginName:     "OpenShiftPlugin.exe",
+			wantNonWindows: false,
+			wantWindows:    false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			want := tt.wantNonWindows
+			if runtime.GOOS == "windows" {
+				want = tt.wantWindows
+			}
+			if got := pluginNameMatches(tt.fileName, tt.pluginName); got != want {
+				t.Errorf("pluginNameMatches(%q, %q) = %v, want %v", tt.fileName, tt.pluginName, got, want)
+			}
+		})
+	}
+}
+
 func TestFilterPluginForOsArch_NoPlatformMatch(t *testing.T) {
 	p := Plugin{
 		Versions: []PluginVersion{

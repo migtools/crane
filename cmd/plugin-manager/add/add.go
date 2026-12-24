@@ -237,6 +237,9 @@ func validateFileInput(dir, filename string) error {
 }
 
 func downloadBinary(pluginDir string, filename string, url string, log *logrus.Logger) error {
+	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(filename), ".exe") {
+		filename = filename + ".exe"
+	}
 	if err := validateFileInput(pluginDir, filename); err != nil {
 		return err
 	}
@@ -290,26 +293,44 @@ func downloadBinary(pluginDir string, filename string, url string, log *logrus.L
 	}
 
 	// Create the file
-	pluginBinary, err := os.OpenFile(filepath.Join(pluginDir, filename), syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL, 0755)
+	pluginPath := filepath.Join(pluginDir, filename)
+	pluginBinary, err := os.OpenFile(pluginPath, syscall.O_RDWR|syscall.O_CREAT|syscall.O_EXCL, 0755)
 	if err != nil {
 		log.Errorf("Failed to create plugin file %s/%s: %v", pluginDir, filename, err)
 		return err
 	}
-	defer pluginBinary.Close()
+
+	// removePartial closes and deletes a partially written plugin file.
+	// Close must precede Remove because Windows cannot delete an open file.
+	// O_EXCL guarantees we created this file, so Remove cannot delete an existing plugin.
+	removePartial := func() {
+		pluginBinary.Close()
+		if removeErr := os.Remove(pluginPath); removeErr != nil {
+			log.Warnf("Failed to remove partial plugin binary %s: %v", pluginPath, removeErr)
+		}
+	}
 
 	// Write the body to filePluginDir
 	_, err = io.Copy(pluginBinary, binaryContents)
 	if err != nil {
 		log.Errorf("Failed to write plugin binary %s: %v", filename, err)
+		removePartial()
 		return err
 	}
-	err = pluginBinary.Sync()
-	if err != nil {
+	if err = pluginBinary.Sync(); err != nil {
 		log.Errorf("Failed to sync plugin binary %s: %v", filename, err)
+		removePartial()
+		return err
+	}
+	if err = pluginBinary.Close(); err != nil {
+		log.Errorf("Failed to close plugin binary %s: %v", filename, err)
+		if removeErr := os.Remove(pluginPath); removeErr != nil {
+			log.Warnf("Failed to remove partial plugin binary %s: %v", pluginPath, removeErr)
+		}
 		return err
 	}
 	log.Infof("pluginBinary %s added to the path - %s", filename, pluginDir)
-	return err
+	return nil
 }
 
 // binaryURIForPlatform returns the download URI for the current OS/arch.

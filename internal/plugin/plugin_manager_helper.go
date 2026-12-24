@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -131,11 +132,26 @@ func LocateBinaryInPluginDir(pluginDir string, name string, files []os.FileInfo)
 
 	for _, file := range files {
 		filePath := fmt.Sprintf("%v/%v", pluginDir, file.Name())
-		if file.Mode().IsRegular() && IsExecAny(file.Mode().Perm()) && file.Name() == name {
+		if file.Mode().IsRegular() && isExecutableFile(file) && pluginNameMatches(file.Name(), name) {
 			paths = append(paths, filePath)
 		}
 	}
 	return paths, nil
+}
+
+// pluginNameMatches reports whether a file name corresponds to a plugin name.
+// On Windows, a plugin may be stored as either "Name" or "Name.exe".
+func pluginNameMatches(fileName, pluginName string) bool {
+	if runtime.GOOS == "windows" {
+		if strings.EqualFold(fileName, pluginName) {
+			return true
+		}
+		if !strings.EqualFold(filepath.Ext(pluginName), ".exe") {
+			return strings.EqualFold(fileName, pluginName+".exe")
+		}
+		return false
+	}
+	return fileName == pluginName
 }
 
 func IsUrl(URL string) (bool, string) {
