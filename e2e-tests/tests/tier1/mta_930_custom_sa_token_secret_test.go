@@ -98,6 +98,11 @@ metadata:
 		Expect(err).NotTo(HaveOccurred())
 		Expect(hasFiles).To(BeFalse(), "unexpected files in export failures directory")
 
+		By("Verify custom SA token secret was exported (present in export directory)")
+		exportedMatches, err := filepath.Glob(filepath.Join(paths.ExportDir, "resources", namespace, "Secret__*_app-sa-token.yaml"))
+		Expect(err).NotTo(HaveOccurred())
+		Expect(exportedMatches).NotTo(BeEmpty(), "expected secret to be discovered and exported before transform")
+
 		By("Verify custom SA token secret is NOT in output directory (stripped by crane)")
 		secretMatches, err := filepath.Glob(filepath.Join(paths.OutputDir, "resources", namespace, "Secret__*_app-sa-token.yaml"))
 		Expect(err).NotTo(HaveOccurred())
