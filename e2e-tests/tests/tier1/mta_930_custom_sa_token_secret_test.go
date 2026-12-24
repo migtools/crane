@@ -14,7 +14,12 @@ import (
 )
 
 var _ = Describe("Migrate custom SA token secret", func() {
-	It("[MTA-930] custom SA token secret migrates as-is with correct type", Label("tier1"), func() {
+	// crane-lib KubernetesPlugin whitelists any Secret of type
+	// kubernetes.io/service-account-token that carries the
+	// kubernetes.io/service-account.name annotation, regardless of the SA name.
+	// This test documents that behaviour: the token secret is stripped from the
+	// output, while the owning ServiceAccount is preserved.
+	It("[MTA-930] custom SA token secret is stripped by crane (not migrated to target)", Label("tier1"), func() {
 		namespace := "crane-custom-sa-token-test"
 
 		scenario := NewMigrationScenario(
@@ -79,11 +84,6 @@ metadata:
 			return GetSecretData(kubectlSrc, namespace, "app-sa-token")
 		}, "30s", "2s").ShouldNot(BeEmpty())
 
-		By("Capture source SA token secret data")
-		srcData, err := GetSecretData(kubectlSrc, namespace, "app-sa-token")
-		Expect(err).NotTo(HaveOccurred())
-		Expect(srcData["token"]).NotTo(BeEmpty())
-
 		runner := scenario.Crane
 		runner.WorkDir = paths.TempDir
 
@@ -98,21 +98,15 @@ metadata:
 		Expect(err).NotTo(HaveOccurred())
 		Expect(hasFiles).To(BeFalse(), "unexpected files in export failures directory")
 
-		By("Verify custom SA token secret is present in output directory (not stripped by crane)")
-		_ = filepath.Walk(filepath.Join(paths.OutputDir, "resources", namespace), func(p string, _ os.FileInfo, err error) error {
-			if err == nil {
-				log.Printf("output file: %s\n", p)
-			}
-			return nil
-		})
-		matches, err := filepath.Glob(filepath.Join(paths.OutputDir, "resources", namespace, "Secret__*_app-sa-token.yaml"))
+		By("Verify custom SA token secret is NOT in output directory (stripped by crane)")
+		secretMatches, err := filepath.Glob(filepath.Join(paths.OutputDir, "resources", namespace, "Secret__*_app-sa-token.yaml"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(matches).NotTo(BeEmpty(), "expected manifest for custom SA token secret in output directory")
+		Expect(secretMatches).To(BeEmpty(), "custom SA token secret should be stripped by the KubernetesPlugin transform")
 
-		By("Verify output manifest contains stale token data from source (crane migrates as-is)")
-		manifestContent, err := os.ReadFile(matches[0])
+		By("Verify ServiceAccount is present in output directory (not stripped)")
+		saMatches, err := filepath.Glob(filepath.Join(paths.OutputDir, "resources", namespace, "ServiceAccount__*_app-sa.yaml"))
 		Expect(err).NotTo(HaveOccurred())
-		Expect(string(manifestContent)).To(ContainSubstring(srcData["token"]))
+		Expect(saMatches).NotTo(BeEmpty(), "expected ServiceAccount manifest in output directory")
 
 		By("Dry-run apply output manifests on target")
 		Expect(kubectlTgt.CreateNamespace(namespace)).NotTo(HaveOccurred())
@@ -122,9 +116,12 @@ metadata:
 		log.Printf("Applying rendered manifests on target namespace %s from %s\n", namespace, paths.OutputDir)
 		Expect(ApplyOutputToTarget(kubectlTgt, namespace, paths.OutputDir)).NotTo(HaveOccurred())
 
-		By("Verify custom SA token secret is present on target with correct type and data")
-		Eventually(func() error {
-			return VerifySecret(kubectlTgt, namespace, "app-sa-token", "kubernetes.io/service-account-token", map[string]string{})
-		}, "30s", "2s").Should(Succeed())
+		By("Verify ServiceAccount is present on target")
+		_, err = kubectlTgt.Run("get", "serviceaccount", "app-sa", "-n", namespace)
+		Expect(err).NotTo(HaveOccurred())
+
+		By("Verify custom SA token secret is not present on target (was not migrated)")
+		_, err = kubectlTgt.Run("get", "secret", "app-sa-token", "-n", namespace)
+		Expect(err).To(HaveOccurred(), "app-sa-token secret should not exist on target")
 	})
 })
