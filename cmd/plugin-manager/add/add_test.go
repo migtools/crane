@@ -146,6 +146,9 @@ func TestDownloadBinaryCleanupOnPartialWrite(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Length", "1000")
 		_, _ = w.Write([]byte("partial"))
+		// Flush sends the headers and partial body before the panic closes the connection,
+		// ensuring io.Copy receives data and fails mid-read rather than at the HTTP status check.
+		w.(http.Flusher).Flush()
 		panic(http.ErrAbortHandler)
 	}))
 	defer server.Close()
@@ -193,16 +196,21 @@ func TestDownloadBinaryUsesSafePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to stat plugin directory: %v", err)
 	}
-	if got, want := dirInfo.Mode().Perm(), os.FileMode(0755); got != want {
-		t.Errorf("plugin directory mode = %04o, want %04o", got, want)
+	// Windows reports different permission bits; skip POSIX-specific mode checks there.
+	if runtime.GOOS != "windows" {
+		if got, want := dirInfo.Mode().Perm(), os.FileMode(0755); got != want {
+			t.Errorf("plugin directory mode = %04o, want %04o", got, want)
+		}
 	}
 
 	fileInfo, err := os.Stat(filepath.Join(pluginDir, savedPluginName("example")))
 	if err != nil {
 		t.Fatalf("failed to stat plugin binary: %v", err)
 	}
-	if got, want := fileInfo.Mode().Perm(), os.FileMode(0755); got != want {
-		t.Errorf("plugin binary mode = %04o, want %04o", got, want)
+	if runtime.GOOS != "windows" {
+		if got, want := fileInfo.Mode().Perm(), os.FileMode(0755); got != want {
+			t.Errorf("plugin binary mode = %04o, want %04o", got, want)
+		}
 	}
 }
 

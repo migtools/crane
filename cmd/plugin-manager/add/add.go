@@ -324,6 +324,9 @@ func downloadBinary(pluginDir string, filename string, url string, log *logrus.L
 	}
 	if err = pluginBinary.Close(); err != nil {
 		log.Errorf("Failed to close plugin binary %s: %v", filename, err)
+		if removeErr := os.Remove(pluginPath); removeErr != nil {
+			log.Warnf("Failed to remove partial plugin binary %s: %v", pluginPath, removeErr)
+		}
 		return err
 	}
 	log.Infof("pluginBinary %s added to the path - %s", filename, pluginDir)
