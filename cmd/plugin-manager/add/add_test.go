@@ -140,6 +140,40 @@ func TestDownloadBinaryHTTPResponse(t *testing.T) {
 	}
 }
 
+func TestDownloadBinaryCleanupOnPartialWrite(t *testing.T) {
+	// Server writes partial data then abruptly closes the connection,
+	// causing io.Copy to return an error after OpenFile has already created the file.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte("partial"))
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+
+	pluginDir := filepath.Join(t.TempDir(), "plugins")
+
+	err := downloadBinary(pluginDir, "plugin", server.URL, logrus.New())
+	if err == nil {
+		t.Fatal("downloadBinary() expected error from dropped connection, got nil")
+	}
+
+	// Partial file must have been removed so the user does not need to clean up manually.
+	partialPath := filepath.Join(pluginDir, savedPluginName("plugin"))
+	if _, statErr := os.Stat(partialPath); !os.IsNotExist(statErr) {
+		t.Errorf("partial plugin file still exists after failed download: %v", statErr)
+	}
+
+	// A retry with a well-behaved server must succeed — no leftover file blocking O_EXCL.
+	goodServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("good plugin binary"))
+	}))
+	defer goodServer.Close()
+
+	if err := downloadBinary(pluginDir, "plugin", goodServer.URL, logrus.New()); err != nil {
+		t.Fatalf("retry downloadBinary() failed — leftover file may be blocking O_EXCL: %v", err)
+	}
+}
+
 func TestDownloadBinaryUsesSafePermissions(t *testing.T) {
 	tempDir := t.TempDir()
 	source := filepath.Join(tempDir, "source")
