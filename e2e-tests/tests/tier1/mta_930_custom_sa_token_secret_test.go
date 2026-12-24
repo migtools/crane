@@ -99,6 +99,12 @@ metadata:
 		Expect(hasFiles).To(BeFalse(), "unexpected files in export failures directory")
 
 		By("Verify custom SA token secret is present in output directory (not stripped by crane)")
+		_ = filepath.Walk(filepath.Join(paths.OutputDir, "resources", namespace), func(p string, _ os.FileInfo, err error) error {
+			if err == nil {
+				log.Printf("output file: %s\n", p)
+			}
+			return nil
+		})
 		matches, err := filepath.Glob(filepath.Join(paths.OutputDir, "resources", namespace, "Secret__*_app-sa-token.yaml"))
 		Expect(err).NotTo(HaveOccurred())
 		Expect(matches).NotTo(BeEmpty(), "expected manifest for custom SA token secret in output directory")
