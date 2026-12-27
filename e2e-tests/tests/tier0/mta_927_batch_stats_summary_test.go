@@ -108,11 +108,6 @@ var _ = Describe("BuildConfig batch conversion stats", func() {
 			ExportDir:    paths.ExportDir,
 			TransformDir: paths.TransformDir,
 			PluginDir:    config.PluginDir,
-			// The OpenShift plugin whiteouts any resource with kind "Build"
-			// regardless of API group (crane-plugin-openshift#38), which would
-			// delete the generated Builds. These tests target the BuildConfig
-			// plugin in isolation; drop the skip once the fix is released.
-			SkipPlugins: []string{"OpenShiftPlugin"},
 		})).To(Succeed())
 		Expect(runner.Apply(ApplyOptions{
 			TransformDir: paths.TransformDir,
