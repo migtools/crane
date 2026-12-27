@@ -30,6 +30,8 @@ var _ = Describe("Migrate custom SA token secret", func() {
 			config.SourceContext,
 			config.TargetContext,
 		)
+		kubectlSrc := scenario.KubectlSrc
+		kubectlTgt := scenario.KubectlTgt
 
 		paths, err := NewScenarioPaths("crane-export-*")
 		Expect(err).NotTo(HaveOccurred())
@@ -37,6 +39,8 @@ var _ = Describe("Migrate custom SA token secret", func() {
 		transformOpts := TransformOptions{ExportDir: paths.ExportDir, TransformDir: paths.TransformDir}
 		applyOpts := ApplyOptions{TransformDir: paths.TransformDir, OutputDir: paths.OutputDir}
 
+		// Cleanup is registered before any cluster operations so it runs even if
+		// namespace creation or setup fails mid-way.
 		DeferCleanup(func() {
 			By("Cleanup temp directory")
 			if paths.TempDir != "" {
@@ -45,26 +49,18 @@ var _ = Describe("Migrate custom SA token secret", func() {
 					log.Printf("cleanup: failed to remove temp dir %q: %v", paths.TempDir, err)
 				}
 			}
-		})
-
-		By("Set up kubectl runners and namespaces")
-		kubectlSrc, kubectlTgt, cleanupRunners, err := SetupActiveKubectlRunners(scenario, namespace)
-		Expect(err).NotTo(HaveOccurred())
-
-		// Use admin runners (scenario.KubectlSrc/Tgt) for namespace deletion;
-		// SetupActiveKubectlRunners may return non-admin runners that lack delete-namespace permission.
-		DeferCleanup(func() {
 			By("Cleanup source namespace")
-			if _, err := scenario.KubectlSrc.Run("delete", "namespace", namespace, "--ignore-not-found=true"); err != nil {
+			if _, err := kubectlSrc.Run("delete", "namespace", namespace, "--ignore-not-found=true"); err != nil {
 				log.Printf("cleanup: failed to delete source namespace: %v", err)
 			}
 			By("Cleanup target namespace")
-			if _, err := scenario.KubectlTgt.Run("delete", "namespace", namespace, "--ignore-not-found=true"); err != nil {
+			if _, err := kubectlTgt.Run("delete", "namespace", namespace, "--ignore-not-found=true"); err != nil {
 				log.Printf("cleanup: failed to delete target namespace: %v", err)
 			}
 		})
 
-		DeferCleanup(cleanupRunners)
+		By("Create namespace on source")
+		Expect(kubectlSrc.CreateNamespace(namespace)).NotTo(HaveOccurred())
 
 		By("Create custom ServiceAccount on source")
 		_, err = kubectlSrc.Run("create", "serviceaccount", "app-sa", "-n", namespace)
@@ -90,7 +86,10 @@ metadata:
 			return GetSecretData(kubectlSrc, namespace, "app-sa-token")
 		}, "5m", "2s").ShouldNot(BeEmpty())
 
-		runner := scenario.CraneNonAdmin
+		// Use admin runner: this test checks transform behaviour, not RBAC;
+		// CraneNonAdmin produces Forbidden failures for cluster-scoped resource
+		// discovery that would pollute the export failures directory.
+		runner := scenario.Crane
 		runner.WorkDir = paths.TempDir
 
 		By("Run crane export/transform/apply pipeline")
@@ -123,11 +122,12 @@ metadata:
 		Expect(saMatches).NotTo(BeEmpty(), "expected ServiceAccount manifest in output directory")
 
 		By("Dry-run apply output manifests on target")
+		Expect(kubectlTgt.CreateNamespace(namespace)).NotTo(HaveOccurred())
 		Expect(kubectlTgt.ValidateApplyDir(paths.OutputDir)).NotTo(HaveOccurred())
 
 		By("Apply rendered manifests to target")
 		log.Printf("Applying rendered manifests on target namespace %s from %s\n", namespace, paths.OutputDir)
-		Expect(ApplyOutputToTargetNonAdmin(kubectlTgt, paths.OutputDir)).NotTo(HaveOccurred())
+		Expect(ApplyOutputToTarget(kubectlTgt, namespace, paths.OutputDir)).NotTo(HaveOccurred())
 
 		By("Verify ServiceAccount is present on target")
 		_, err = kubectlTgt.Run("get", "serviceaccount", "app-sa", "-n", namespace)
