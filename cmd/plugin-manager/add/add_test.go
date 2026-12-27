@@ -5,12 +5,21 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"syscall"
 	"testing"
 
 	"github.com/sirupsen/logrus"
 )
+
+// savedPluginName returns the filename as saved by downloadBinary on the current platform.
+func savedPluginName(name string) string {
+	if runtime.GOOS == "windows" && !strings.EqualFold(filepath.Ext(name), ".exe") {
+		return name + ".exe"
+	}
+	return name
+}
 
 func TestValidateFileInput(t *testing.T) {
 	dir := t.TempDir()
@@ -99,7 +108,7 @@ func TestDownloadBinaryHTTPResponse(t *testing.T) {
 
 			pluginDir := filepath.Join(t.TempDir(), "plugins")
 			err := downloadBinary(pluginDir, "plugin", server.URL, logrus.New())
-			pluginPath := filepath.Join(pluginDir, "plugin")
+			pluginPath := filepath.Join(pluginDir, savedPluginName("plugin"))
 
 			if tt.wantErr != "" {
 				if err == nil {
@@ -131,6 +140,43 @@ func TestDownloadBinaryHTTPResponse(t *testing.T) {
 	}
 }
 
+func TestDownloadBinaryCleanupOnPartialWrite(t *testing.T) {
+	// Server writes partial data then abruptly closes the connection,
+	// causing io.Copy to return an error after OpenFile has already created the file.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Length", "1000")
+		_, _ = w.Write([]byte("partial"))
+		// Flush sends the headers and partial body before the panic closes the connection,
+		// ensuring io.Copy receives data and fails mid-read rather than at the HTTP status check.
+		w.(http.Flusher).Flush()
+		panic(http.ErrAbortHandler)
+	}))
+	defer server.Close()
+
+	pluginDir := filepath.Join(t.TempDir(), "plugins")
+
+	err := downloadBinary(pluginDir, "plugin", server.URL, logrus.New())
+	if err == nil {
+		t.Fatal("downloadBinary() expected error from dropped connection, got nil")
+	}
+
+	// Partial file must have been removed so the user does not need to clean up manually.
+	partialPath := filepath.Join(pluginDir, savedPluginName("plugin"))
+	if _, statErr := os.Stat(partialPath); !os.IsNotExist(statErr) {
+		t.Errorf("partial plugin file still exists after failed download: %v", statErr)
+	}
+
+	// A retry with a well-behaved server must succeed — no leftover file blocking O_EXCL.
+	goodServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte("good plugin binary"))
+	}))
+	defer goodServer.Close()
+
+	if err := downloadBinary(pluginDir, "plugin", goodServer.URL, logrus.New()); err != nil {
+		t.Fatalf("retry downloadBinary() failed — leftover file may be blocking O_EXCL: %v", err)
+	}
+}
+
 func TestDownloadBinaryUsesSafePermissions(t *testing.T) {
 	tempDir := t.TempDir()
 	source := filepath.Join(tempDir, "source")
@@ -150,16 +196,21 @@ func TestDownloadBinaryUsesSafePermissions(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to stat plugin directory: %v", err)
 	}
-	if got, want := dirInfo.Mode().Perm(), os.FileMode(0755); got != want {
-		t.Errorf("plugin directory mode = %04o, want %04o", got, want)
+	// Windows reports different permission bits; skip POSIX-specific mode checks there.
+	if runtime.GOOS != "windows" {
+		if got, want := dirInfo.Mode().Perm(), os.FileMode(0755); got != want {
+			t.Errorf("plugin directory mode = %04o, want %04o", got, want)
+		}
 	}
 
-	fileInfo, err := os.Stat(filepath.Join(pluginDir, "example"))
+	fileInfo, err := os.Stat(filepath.Join(pluginDir, savedPluginName("example")))
 	if err != nil {
 		t.Fatalf("failed to stat plugin binary: %v", err)
 	}
-	if got, want := fileInfo.Mode().Perm(), os.FileMode(0755); got != want {
-		t.Errorf("plugin binary mode = %04o, want %04o", got, want)
+	if runtime.GOOS != "windows" {
+		if got, want := fileInfo.Mode().Perm(), os.FileMode(0755); got != want {
+			t.Errorf("plugin binary mode = %04o, want %04o", got, want)
+		}
 	}
 }
 

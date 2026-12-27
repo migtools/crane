@@ -2,12 +2,27 @@ package plugin
 
 import (
 	"errors"
+	"os"
+	"runtime"
 	"testing"
+	"time"
 
 	"github.com/konveyor/crane-lib/transform"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+type fakeFileInfo struct {
+	name string
+	mode os.FileMode
+}
+
+func (f fakeFileInfo) Name() string      { return f.name }
+func (f fakeFileInfo) Size() int64       { return 0 }
+func (f fakeFileInfo) Mode() os.FileMode { return f.mode }
+func (f fakeFileInfo) ModTime() time.Time { return time.Time{} }
+func (f fakeFileInfo) IsDir() bool       { return false }
+func (f fakeFileInfo) Sys() any          { return nil }
 
 type fakeTransformPlugin struct {
 	name    string
@@ -103,6 +118,63 @@ func TestDiscoverPluginDescriptorsReturnsLoaderError(t *testing.T) {
 	})
 
 	assert.ErrorIs(t, err, wantErr)
+}
+
+func TestIsExecutableFile(t *testing.T) {
+	tests := []struct {
+		name           string
+		fileName       string
+		mode           os.FileMode
+		wantNonWindows bool
+		wantWindows    bool
+	}{
+		{
+			name:           "file with execute bits",
+			fileName:       "OpenShiftPlugin",
+			mode:           0755,
+			wantNonWindows: true,
+			wantWindows:    false,
+		},
+		{
+			name:           "file without execute bits",
+			fileName:       "OpenShiftPlugin",
+			mode:           0644,
+			wantNonWindows: false,
+			wantWindows:    false,
+		},
+		{
+			name:           ".exe without execute bits",
+			fileName:       "OpenShiftPlugin.exe",
+			mode:           0644,
+			wantNonWindows: false,
+			wantWindows:    true,
+		},
+		{
+			name:           ".exe with execute bits",
+			fileName:       "OpenShiftPlugin.exe",
+			mode:           0755,
+			wantNonWindows: true,
+			wantWindows:    true,
+		},
+		{
+			name:           ".EXE uppercase without execute bits",
+			fileName:       "OpenShiftPlugin.EXE",
+			mode:           0644,
+			wantNonWindows: false,
+			wantWindows:    true,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			file := fakeFileInfo{name: tt.fileName, mode: tt.mode}
+			want := tt.wantNonWindows
+			if runtime.GOOS == "windows" {
+				want = tt.wantWindows
+			}
+			assert.Equal(t, want, isExecutableFile(file))
+		})
+	}
 }
 
 func descriptorNames(descriptors []PluginDescriptor) []string {
