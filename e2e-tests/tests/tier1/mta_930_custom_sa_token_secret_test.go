@@ -1,10 +1,10 @@
 package e2e
 
 import (
-	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/konveyor/crane/e2e-tests/config"
 	. "github.com/konveyor/crane/e2e-tests/framework"
@@ -30,8 +30,6 @@ var _ = Describe("Migrate custom SA token secret", func() {
 			config.SourceContext,
 			config.TargetContext,
 		)
-		kubectlSrc := scenario.KubectlSrc
-		kubectlTgt := scenario.KubectlTgt
 
 		paths, err := NewScenarioPaths("crane-export-*")
 		Expect(err).NotTo(HaveOccurred())
@@ -47,33 +45,41 @@ var _ = Describe("Migrate custom SA token secret", func() {
 					log.Printf("cleanup: failed to remove temp dir %q: %v", paths.TempDir, err)
 				}
 			}
+		})
+
+		By("Set up kubectl runners and namespaces")
+		kubectlSrc, kubectlTgt, cleanupRunners, err := SetupActiveKubectlRunners(scenario, namespace)
+		Expect(err).NotTo(HaveOccurred())
+
+		// Use admin runners (scenario.KubectlSrc/Tgt) for namespace deletion;
+		// SetupActiveKubectlRunners may return non-admin runners that lack delete-namespace permission.
+		DeferCleanup(func() {
 			By("Cleanup source namespace")
-			if _, err := kubectlSrc.Run("delete", "namespace", namespace, "--ignore-not-found=true"); err != nil {
+			if _, err := scenario.KubectlSrc.Run("delete", "namespace", namespace, "--ignore-not-found=true"); err != nil {
 				log.Printf("cleanup: failed to delete source namespace: %v", err)
 			}
 			By("Cleanup target namespace")
-			if _, err := kubectlTgt.Run("delete", "namespace", namespace, "--ignore-not-found=true"); err != nil {
+			if _, err := scenario.KubectlTgt.Run("delete", "namespace", namespace, "--ignore-not-found=true"); err != nil {
 				log.Printf("cleanup: failed to delete target namespace: %v", err)
 			}
 		})
 
-		By("Create namespace on source")
-		Expect(kubectlSrc.CreateNamespace(namespace)).NotTo(HaveOccurred())
+		DeferCleanup(cleanupRunners)
 
 		By("Create custom ServiceAccount on source")
 		_, err = kubectlSrc.Run("create", "serviceaccount", "app-sa", "-n", namespace)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Create custom SA token secret on source")
-		secretYAML := fmt.Sprintf(`apiVersion: v1
+		secretYAML := strings.ReplaceAll(`apiVersion: v1
 kind: Secret
 type: kubernetes.io/service-account-token
 metadata:
   name: app-sa-token
-  namespace: %s
+  namespace: __NAMESPACE__
   annotations:
     kubernetes.io/service-account.name: app-sa
-`, namespace)
+`, "__NAMESPACE__", namespace)
 		secretYAMLPath := filepath.Join(paths.TempDir, "app-sa-token.yaml")
 		Expect(os.WriteFile(secretYAMLPath, []byte(secretYAML), 0600)).NotTo(HaveOccurred())
 		_, err = kubectlSrc.Run("apply", "-f", secretYAMLPath)
@@ -82,9 +88,9 @@ metadata:
 		By("Wait for token controller to populate the secret")
 		Eventually(func() (map[string]string, error) {
 			return GetSecretData(kubectlSrc, namespace, "app-sa-token")
-		}, "30s", "2s").ShouldNot(BeEmpty())
+		}, "5m", "2s").ShouldNot(BeEmpty())
 
-		runner := scenario.Crane
+		runner := scenario.CraneNonAdmin
 		runner.WorkDir = paths.TempDir
 
 		By("Run crane export/transform/apply pipeline")
@@ -99,34 +105,37 @@ metadata:
 		Expect(hasFiles).To(BeFalse(), "unexpected files in export failures directory")
 
 		By("Verify custom SA token secret was exported (present in export directory)")
-		exportedMatches, err := filepath.Glob(filepath.Join(paths.ExportDir, "resources", namespace, "Secret__*_app-sa-token.yaml"))
+		exportedSecret := filepath.Join(paths.ExportDir, "resources", namespace, "Secret__v1_"+namespace+"_app-sa-token.yaml")
+		exportedMatches, err := filepath.Glob(exportedSecret)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(exportedMatches).NotTo(BeEmpty(), "expected secret to be discovered and exported before transform")
 
 		By("Verify custom SA token secret is NOT in output directory (stripped by crane)")
-		secretMatches, err := filepath.Glob(filepath.Join(paths.OutputDir, "resources", namespace, "Secret__*_app-sa-token.yaml"))
+		outputSecret := filepath.Join(paths.OutputDir, "resources", namespace, "Secret__v1_"+namespace+"_app-sa-token.yaml")
+		secretMatches, err := filepath.Glob(outputSecret)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(secretMatches).To(BeEmpty(), "custom SA token secret should be stripped by the KubernetesPlugin transform")
 
 		By("Verify ServiceAccount is present in output directory (not stripped)")
-		saMatches, err := filepath.Glob(filepath.Join(paths.OutputDir, "resources", namespace, "ServiceAccount__*_app-sa.yaml"))
+		outputSA := filepath.Join(paths.OutputDir, "resources", namespace, "ServiceAccount__v1_"+namespace+"_app-sa.yaml")
+		saMatches, err := filepath.Glob(outputSA)
 		Expect(err).NotTo(HaveOccurred())
 		Expect(saMatches).NotTo(BeEmpty(), "expected ServiceAccount manifest in output directory")
 
 		By("Dry-run apply output manifests on target")
-		Expect(kubectlTgt.CreateNamespace(namespace)).NotTo(HaveOccurred())
 		Expect(kubectlTgt.ValidateApplyDir(paths.OutputDir)).NotTo(HaveOccurred())
 
 		By("Apply rendered manifests to target")
 		log.Printf("Applying rendered manifests on target namespace %s from %s\n", namespace, paths.OutputDir)
-		Expect(ApplyOutputToTarget(kubectlTgt, namespace, paths.OutputDir)).NotTo(HaveOccurred())
+		Expect(ApplyOutputToTargetNonAdmin(kubectlTgt, paths.OutputDir)).NotTo(HaveOccurred())
 
 		By("Verify ServiceAccount is present on target")
 		_, err = kubectlTgt.Run("get", "serviceaccount", "app-sa", "-n", namespace)
 		Expect(err).NotTo(HaveOccurred())
 
 		By("Verify custom SA token secret is not present on target (was not migrated)")
-		_, err = kubectlTgt.Run("get", "secret", "app-sa-token", "-n", namespace)
-		Expect(err).To(HaveOccurred(), "app-sa-token secret should not exist on target")
+		out, err := kubectlTgt.Run("get", "secret", "app-sa-token", "-n", namespace, "--ignore-not-found=true")
+		Expect(err).NotTo(HaveOccurred())
+		Expect(out).NotTo(ContainSubstring("app-sa-token"), "app-sa-token secret should not exist on target")
 	})
 })
