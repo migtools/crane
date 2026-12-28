@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 
 	"github.com/konveyor/crane/e2e-tests/config"
 	. "github.com/konveyor/crane/e2e-tests/framework"
@@ -15,6 +16,9 @@ import (
 
 var _ = Describe("Image resource warnings for content crane does not migrate", func() {
 	It("[MTA-899] warns when an exported app contains an OCP image reference (crane#681)", Label("tier1"), func() {
+		if runtime.GOOS == "windows" {
+			Skip("Windows E2E runner not yet available — tracked in migtools/crane#1196")
+		}
 		appName := "app-with-empty-pvc"
 		namespace := "image-resource-warnings"
 		scenario := NewMigrationScenario(
