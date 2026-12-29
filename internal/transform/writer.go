@@ -24,6 +24,15 @@ type KustomizeWriter struct {
 	log       *logrus.Logger
 }
 
+// WriteResult records the user-visible artifacts successfully emitted for a stage.
+// Kustomization metadata is deliberately excluded: the summary distinguishes
+// transformed resources and patch files, while whiteouts are reported separately.
+type WriteResult struct {
+	ResourcesWritten  int
+	PatchFilesWritten int
+	WhiteoutsCreated  int
+}
+
 // NewKustomizeWriter creates a new KustomizeWriter for a specific stage
 func NewKustomizeWriter(opts file.PathOpts, stageName string, log *logrus.Logger) *KustomizeWriter {
 	return &KustomizeWriter{
@@ -35,6 +44,14 @@ func NewKustomizeWriter(opts file.PathOpts, stageName string, log *logrus.Logger
 
 // WriteStage writes all artifacts for a stage to disk
 func (w *KustomizeWriter) WriteStage(artifacts []StageArtifact, force bool) error {
+	_, err := w.WriteStageWithResult(artifacts, force)
+	return err
+}
+
+// WriteStageWithResult writes all artifacts for a stage and reports files
+// successfully emitted before any error.
+func (w *KustomizeWriter) WriteStageWithResult(artifacts []StageArtifact, force bool) (WriteResult, error) {
+	var result WriteResult
 	stageDir := w.opts.GetStageDir(w.stageName)
 
 	// Handle directory preparation based on force flag
@@ -42,13 +59,13 @@ func (w *KustomizeWriter) WriteStage(artifacts []StageArtifact, force bool) erro
 		// Force mode - remove existing stage directory completely and recreate
 		if err := os.RemoveAll(stageDir); err != nil && !os.IsNotExist(err) {
 			w.log.Debugf("Failed to remove existing stage directory %s: %v", stageDir, err)
-			return fmt.Errorf("failed to remove existing stage directory: %w", err)
+			return result, fmt.Errorf("failed to remove existing stage directory: %w", err)
 		}
 	} else {
 		// Safe mode - fail if stage directory is not empty
 		if err := w.checkStageDirectory(stageDir); err != nil {
 			w.log.Errorf("Stage directory check failed for %s: %v", stageDir, err)
-			return err
+			return result, err
 		}
 	}
 
@@ -57,11 +74,11 @@ func (w *KustomizeWriter) WriteStage(artifacts []StageArtifact, force bool) erro
 	patchesDir := w.opts.GetPatchesDir(w.stageName)
 	if err := os.MkdirAll(resourcesDir, 0700); err != nil {
 		w.log.Debugf("Failed to create resources directory %s: %v", resourcesDir, err)
-		return fmt.Errorf("failed to create resources directory: %w", err)
+		return result, fmt.Errorf("failed to create resources directory: %w", err)
 	}
 	if err := os.MkdirAll(patchesDir, 0700); err != nil {
 		w.log.Debugf("Failed to create patches directory %s: %v", patchesDir, err)
-		return fmt.Errorf("failed to create patches directory: %w", err)
+		return result, fmt.Errorf("failed to create patches directory: %w", err)
 	}
 
 	// Separate artifacts into whiteout and non-whiteout
@@ -71,6 +88,7 @@ func (w *KustomizeWriter) WriteStage(artifacts []StageArtifact, force bool) erro
 	whiteoutStatusMap := make(map[string]bool) // tracks whether resource is whiteout
 	activeResourcesMap := make(map[string]unstructured.Unstructured)
 	var patches []kustomize.Patch
+	patchFiles := make(map[string]struct{})
 
 	isNewResourceMap := make(map[string]bool) // tracks IsNewResource per artifact for dedup resolution
 
@@ -126,7 +144,7 @@ func (w *KustomizeWriter) WriteStage(artifacts []StageArtifact, force bool) erro
 			if err != nil {
 				w.log.Debugf("Failed to filter patches for %s/%s/%s: %v",
 					artifact.Target.Kind, artifact.Target.Namespace, artifact.Target.Name, err)
-				return fmt.Errorf("failed to filter patches for %s/%s/%s: %w",
+				return result, fmt.Errorf("failed to filter patches for %s/%s/%s: %w",
 					artifact.Target.Kind, artifact.Target.Namespace, artifact.Target.Name, err)
 			}
 
@@ -150,14 +168,18 @@ func (w *KustomizeWriter) WriteStage(artifacts []StageArtifact, force bool) erro
 			if err != nil {
 				w.log.Debugf("Failed to serialize patch for %s/%s/%s: %v",
 					artifact.Target.Kind, artifact.Target.Namespace, artifact.Target.Name, err)
-				return fmt.Errorf("failed to serialize patch for %s/%s/%s: %w",
+				return result, fmt.Errorf("failed to serialize patch for %s/%s/%s: %w",
 					artifact.Target.Kind, artifact.Target.Namespace, artifact.Target.Name, err)
 			}
 
 			if err := os.WriteFile(patchPath, patchYAML, 0644); err != nil {
 				w.log.Debugf("Failed to write patch file %s: %v", patchPath, err)
-				return fmt.Errorf("failed to write patch file %s for %s/%s/%s: %w",
+				return result, fmt.Errorf("failed to write patch file %s for %s/%s/%s: %w",
 					patchPath, artifact.Target.Kind, artifact.Target.Namespace, artifact.Target.Name, err)
+			}
+			if _, exists := patchFiles[patchPath]; !exists {
+				patchFiles[patchPath] = struct{}{}
+				result.PatchFilesWritten++
 			}
 
 			patches = append(patches, kustomize.Patch{
@@ -201,7 +223,7 @@ func (w *KustomizeWriter) WriteStage(artifacts []StageArtifact, force bool) erro
 			if !newResourcesDirCreated {
 				if err := os.MkdirAll(newResourcesDir, 0700); err != nil {
 					w.log.Debugf("Failed to create new resources directory %s: %v", newResourcesDir, err)
-					return fmt.Errorf("failed to create new resources directory: %w", err)
+					return result, fmt.Errorf("failed to create new resources directory: %w", err)
 				}
 				newResourcesDirCreated = true
 			}
@@ -217,16 +239,18 @@ func (w *KustomizeWriter) WriteStage(artifacts []StageArtifact, force bool) erro
 		yamlBytes, err := yaml.Marshal(resource.Object)
 		if err != nil {
 			w.log.Debugf("Failed to marshal resource %s to YAML: %v", filename, err)
-			return fmt.Errorf("failed to marshal resource %s to YAML: %w", filename, err)
+			return result, fmt.Errorf("failed to marshal resource %s to YAML: %w", filename, err)
 		}
 		if err := os.WriteFile(fullPath, yamlBytes, 0644); err != nil {
 			w.log.Debugf("Failed to write resource file %s: %v", fullPath, err)
-			return fmt.Errorf("failed to write resource file %s: %w", filename, err)
+			return result, fmt.Errorf("failed to write resource file %s: %w", filename, err)
 		}
 
 		if activeResourceIDs[resourceID] {
+			result.ResourcesWritten++
 			resourcePaths = append(resourcePaths, path.Join(dirPrefix, filename))
 		} else {
+			result.WhiteoutsCreated++
 			whiteoutComments = append(whiteoutComments, fmt.Sprintf("# - %s/%s", dirPrefix, filename))
 		}
 	}
@@ -238,16 +262,16 @@ func (w *KustomizeWriter) WriteStage(artifacts []StageArtifact, force bool) erro
 	kustomizationYAML, err := w.generateKustomizationWithComments(resourcePaths, patches, whiteoutComments)
 	if err != nil {
 		w.log.Debugf("Failed to generate kustomization.yaml for stage %s: %v", w.stageName, err)
-		return fmt.Errorf("failed to generate kustomization.yaml: %w", err)
+		return result, fmt.Errorf("failed to generate kustomization.yaml: %w", err)
 	}
 
 	kustomizationPath := w.opts.GetKustomizationPath(w.stageName)
 	if err := os.WriteFile(kustomizationPath, kustomizationYAML, 0644); err != nil {
 		w.log.Debugf("Failed to write kustomization.yaml for stage %s: %v", w.stageName, err)
-		return fmt.Errorf("failed to write kustomization.yaml: %w", err)
+		return result, fmt.Errorf("failed to write kustomization.yaml: %w", err)
 	}
 
-	return nil
+	return result, nil
 }
 
 // getResourceID returns a unique identifier for a resource

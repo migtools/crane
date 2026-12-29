@@ -191,8 +191,12 @@ func TestWriteStage_ClusterScopedResources(t *testing.T) {
 	opts := file.PathOpts{TransformDir: transformDir}
 	writer := NewKustomizeWriter(opts, stageName, logger)
 
-	if err := writer.WriteStage(artifacts, false); err != nil {
+	result, err := writer.WriteStageWithResult(artifacts, false)
+	if err != nil {
 		t.Fatalf("WriteStage failed: %v", err)
+	}
+	if result.ResourcesWritten != 2 || result.PatchFilesWritten != 0 || result.WhiteoutsCreated != 0 {
+		t.Errorf("WriteStageWithResult() = %+v, want 2 resources, 0 patches, and 0 whiteouts", result)
 	}
 
 	// Verify resource files use "clusterscoped" in filename
@@ -306,8 +310,12 @@ func TestWriteStage_MixedNamespacedAndClusterScoped(t *testing.T) {
 	opts := file.PathOpts{TransformDir: transformDir}
 	writer := NewKustomizeWriter(opts, stageName, logger)
 
-	if err := writer.WriteStage(artifacts, false); err != nil {
+	result, err := writer.WriteStageWithResult(artifacts, false)
+	if err != nil {
 		t.Fatalf("WriteStage failed: %v", err)
+	}
+	if result.ResourcesWritten != 2 || result.PatchFilesWritten != 2 || result.WhiteoutsCreated != 0 {
+		t.Errorf("WriteStageWithResult() = %+v, want 2 resources, 2 patches, and 0 whiteouts", result)
 	}
 
 	// Verify both resource files exist
@@ -425,8 +433,12 @@ func TestWriteStage_ClusterScopedWhiteout(t *testing.T) {
 	opts := file.PathOpts{TransformDir: transformDir}
 	writer := NewKustomizeWriter(opts, stageName, logger)
 
-	if err := writer.WriteStage(artifacts, false); err != nil {
+	result, err := writer.WriteStageWithResult(artifacts, false)
+	if err != nil {
 		t.Fatalf("WriteStage failed: %v", err)
+	}
+	if result.ResourcesWritten != 0 || result.PatchFilesWritten != 0 || result.WhiteoutsCreated != 1 {
+		t.Errorf("WriteStageWithResult() = %+v, want 0 resources, 0 patches, and 1 whiteout", result)
 	}
 
 	// Verify resource file is written to disk
@@ -520,8 +532,12 @@ func TestWriteStage_ClusterScopedWithPatch(t *testing.T) {
 	opts := file.PathOpts{TransformDir: transformDir}
 	writer := NewKustomizeWriter(opts, stageName, logger)
 
-	if err := writer.WriteStage(artifacts, false); err != nil {
+	result, err := writer.WriteStageWithResult(artifacts, false)
+	if err != nil {
 		t.Fatalf("WriteStage failed: %v", err)
+	}
+	if result.ResourcesWritten != 1 || result.PatchFilesWritten != 1 || result.WhiteoutsCreated != 0 {
+		t.Errorf("WriteStageWithResult() = %+v, want 1 resource, 1 patch, and 0 whiteouts", result)
 	}
 
 	// Verify patch file created with correct name (no namespace prefix)
@@ -736,8 +752,12 @@ func TestWriteStage_NewResourceDedupWithWhiteout(t *testing.T) {
 	}
 
 	writer := NewKustomizeWriter(opts, "10_TestPlugin", logger)
-	if err := writer.WriteStage(artifacts, true); err != nil {
+	result, err := writer.WriteStageWithResult(artifacts, true)
+	if err != nil {
 		t.Fatalf("WriteStage failed: %v", err)
+	}
+	if result.ResourcesWritten != 1 || result.PatchFilesWritten != 0 || result.WhiteoutsCreated != 0 {
+		t.Errorf("WriteStageWithResult() = %+v, want the deduplicated active resource only", result)
 	}
 
 	stageDir := filepath.Join(tmpDir, "transform", "10_TestPlugin")
