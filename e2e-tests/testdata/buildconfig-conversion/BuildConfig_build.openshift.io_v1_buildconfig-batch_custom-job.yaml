@@ -1,0 +1,23 @@
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: custom-job
+  namespace: buildconfig-batch
+  labels:
+    app: batch-demo
+spec:
+  source:
+    type: Git
+    git:
+      uri: https://github.com/docker/welcome-to-docker.git
+      ref: main
+  strategy:
+    type: Custom
+    customStrategy:
+      from:
+        kind: DockerImage
+        name: registry.example.com/custom-builder:latest
+  output:
+    to:
+      kind: DockerImage
+      name: ttl.sh/crane-batch-custom-job:1h

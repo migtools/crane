@@ -5,7 +5,10 @@ inputs:
   ref:
     description: crane-plugin-openshift git ref
     required: false
-    default: v0.11.0
+    # v0.11.1 carries the API-group matching fix (crane-plugin-openshift#38):
+    # v0.11.0 whiteouted every kind Build regardless of group, removing the
+    # Shipwright Builds the BuildConfig-to-Builds plugin generates.
+    default: v0.11.1
 
 outputs:
   plugin_dir:

@@ -1,0 +1,19 @@
+apiVersion: build.openshift.io/v1
+kind: BuildConfig
+metadata:
+  name: broken
+  namespace: buildconfig-batch
+  labels:
+    app: batch-demo
+spec:
+  source:
+    type: Git
+    git:
+      uri: https://github.com/docker/welcome-to-docker.git
+      ref: main
+  strategy:
+    type: Bogus
+  output:
+    to:
+      kind: DockerImage
+      name: ttl.sh/crane-batch-broken:1h

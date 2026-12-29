@@ -390,6 +390,11 @@ jobs:
         uses: ./.github/actions/build-buildconfig-plugin
         with:
           plugin_dir: ${{ steps.openshift_plugin.outputs.plugin_dir }}
+          # TEMPORARY: pin the BuildConfig plugin to crane-plugin-buildconfig-to-builds
+          # PR #105 (refs/pull/105/head) for the --report batch summary that MTA-927
+          # asserts. Remove once that PR merges; the default base-branch resolution
+          # then picks the feature up from the plugin's main.
+          ref: pull/105/head
 
       - name: Run shipwright e2e tests (indirect)
         env:
